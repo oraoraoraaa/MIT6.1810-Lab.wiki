@@ -4,11 +4,11 @@
 - [Reference](#reference) -- [RISC-V assembly](#referenceRISCVAssembly)
 
 
-<a name='#chapter2'/>
+<a name='chapter2'/>
 
 # Chapter 2: Operating System Organization
 
-<a name='#chapter2BootSequence'/>
+<a name='chapter2BootSequence'/>
 
 ## Boot Sequence
 
@@ -81,6 +81,8 @@ _entry:
 ```
 
 The instructions on the left side is the pseudo instruction to demonstrate what the code is supposed to do, and instructions on the right side is the disassembly and the exact instruction that CPU executes when running.
+
+> Go to [reference for RISC-V instructions](#referenceRISCVAssembly) if you are not familiar with the RISC-V assembly syntax.
 
 1. `la sp, stack0` is being separated into
 
@@ -478,11 +480,11 @@ int main(void)
 ```
 
 
-<a name='#reference'/>
+<a name='reference'/>
 
 # Reference
 
-<a name='#referenceRISCVAssembly'/>
+<a name='referenceRISCVAssembly'/>
 
 ## RISC-V assembly
 
