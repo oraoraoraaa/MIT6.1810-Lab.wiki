@@ -1,7 +1,11 @@
 # Table of Contents
-- [Chapter 2](#chapter2) -- [Boot Sequence](#chapter2BootSequence)
+- [Chapter 2](#chapter2) 
 
-- [Reference](#reference) -- [RISC-V assembly](#referenceRISCVAssembly)
+    -- [Boot Sequence](#chapter2BootSequence)
+
+- [Reference](#reference) 
+
+    -- [RISC-V assembly](#referenceRISCVAssembly)
 
 
 <a name='chapter2'/>
