@@ -133,7 +133,7 @@ __attribute__ ((aligned (16))) char stack0[4096 * NCPU];
 
 Until now, the program has set a 4kb stack for each CPU, with the stack pointer points to the correct position. The structure of the stack is shown below in the picture.
 
-![StackSetup](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/util/Resources/wiki/xv6-Book/Chapter2/StackSetup.png)
+![WIKIC2stackSetup](https://github.com/user-attachments/assets/889d2b68-5c7b-4945-9cd2-eb8a44091419)
 
 Recall that the stack grows to the lower address. The free space in the stack of a CPU is under the corresponding stack pointer.
 
