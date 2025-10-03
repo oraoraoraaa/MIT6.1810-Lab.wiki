@@ -507,6 +507,12 @@ Now the system has successfully booted, and the `shell` is running as the child 
 
 <a name='referenceRISCVAssembly'/>
 
+> **RISC-V ASSEMBLY**
+> 
+> You need to down to the assembly if you are serious...
+> 
+> ![mikufromup](https://github.com/user-attachments/assets/23b9780f-37dc-4c0c-99a8-6f16c3a1ecae)
+
 ## RISC-V assembly
 
 ### Basic Syntax
