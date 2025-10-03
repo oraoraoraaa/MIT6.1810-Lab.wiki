@@ -1,3 +1,11 @@
+# Preface
+
+This wiki digs to deeper details of the [`xv6 book`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/util/Reference/book-riscv-rev5.pdf).
+
+The document will try to explore and explain the original `xv6-OS` code in great detail, to fully understand the way `xv6-OS` is running.
+
+
+
 # Table of Contents
 - [Chapter 2](#chapter2) 
 
@@ -14,7 +22,12 @@
 
 <a name='chapter2BootSequence'/>
 
-## Boot Sequence
+
+> **BOOT SEQUENCE**
+> 
+> Isn't it just amazing to see how the electrons become interactive?
+> ![teachingmiku](https://github.com/user-attachments/assets/99c46fe5-eb5b-407f-8b45-2d183b42474e)
+
 
 ### ONE: Power on and Load Kernel into Memory
 
@@ -290,11 +303,11 @@ This is the final, critical step. The `mret` instruction does the following auto
 
 After this instruction, the CPU is no longer in M-mode. It is now in S-mode and has begun executing the `main()` function.
 
-### FOUR: Initialize Shell (/kernel/main.c)
+### FOUR: Initialize Per CPU (/kernel/main.c)
 
-After start() prepares the machine and switches to Supervisor mode, all CPU cores jump to main().
+After `start()` prepares the machine and switches to Supervisor mode, all CPU cores jump to `main()`.
 
-The main() function is the heart of the xv6 kernel initialization.  However, they behave differently based on their ID. The logic is split to ensure that global kernel systems are initialized only once, while per-CPU systems are initialized on every core. This is managed by checking cpuid(), which returns the current core's ID.
+The `main()` function is the heart of the xv6 kernel initialization.  However, they behave differently based on their ID. The logic is split to ensure that global kernel systems are initialized only once, while per-CPU systems are initialized on every core. This is managed by checking `cpuid()`, which returns the current core's ID.
 
 > The following code is from [`/kernel/main.c`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/util/xv6-OS/kernel/main.c).
 
@@ -459,7 +472,7 @@ forkret(void)
 - `kexec("/init", ...)`: This is the key step. `kexec` is a special version of the exec system call. It loads the `/init` user program from the file system into the memory of the current process (`initproc`). It sets up the user page table, stack, and instruction pointer to run `/init`.
 - Return to User Space: After `kexec` prepares the process, `forkret` continues and executes code to transition the CPU from kernel mode to user mode, starting execution at the beginning of the `/init` program.
 
-### SIX: Starting up Shell
+### SIX: Starting up the Shell (/user/init.c)
 
 The `/init` program (from [`user/init.c`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/util/xv6-OS/user/init.c)) is now running. Its job is to set up the console and repeatedly start a shell.
 
@@ -482,6 +495,8 @@ int main(void)
   }
 }
 ```
+
+Now the system has successfully booted, and the `shell` is running as the child process of the `init`, while commands that are inputted into the `shell` will start another child process of `shell` to run.
 
 
 <a name='reference'/>
