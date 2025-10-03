@@ -16,7 +16,7 @@ The document will try to explore and explain the original `xv6-OS` code in great
 - [Reference](#reference) 
 
     -- [RISC-V assembly](#referenceRISCVAssembly)
-    
+
     -- [Array of Function Pointers](#referenceArrayOfFunctionPointers)
 
 
@@ -573,8 +573,6 @@ We can see that the load the immediate value `SYS_freemem` into the register `a7
 #define SYS_freemem 22  /* SYS_freemem defined here */
 ```
 
-> **`usys.pl`**
-> 
 > `usys.pl` will generate the assembly file `usys.S` using the following configuration for each `entry`.
 > 
 > ```C
@@ -685,7 +683,7 @@ sys_freemem (void)
 }
 ```
 
-- It performs the privileged operation (e.g., calls `freemem()` in `kalloc.c` to count free memory, we will cover this later).
+- It performs the privileged operation (e.g., calls `freemem()` in `kalloc.c` to count free memory, we will cover the implementation of this later in the solution below).
 - The result is returned and placed in register `a0` in the trapframe.
 
 ### SEVEN: Return to User Space
@@ -720,9 +718,9 @@ The practice problem in Chapter 2 of xv6 book is:
 
 > "Add a system call to xv6 that returns the amount of free memory available."
 
-To enable the user program to successfully call a system call, we should design the whole procedure in reversed order, that is, to implement the system call from last step to the first step.
+As you may aware of, we should design the whole procedure in reversed order, that is, to implement the system call from its last step to the first step. It's always easier to implement a function when the core has been working.
 
-1. Implement the actual code that will be run in proper unit.
+1. Implement the actual core code that will be run to achieve what we want.
 
 Since we hope to get the free memory, we should find somewhere in the kernel that does the memory management. That is, `/kernel/kalloc.c`:
 
@@ -744,6 +742,17 @@ freemem (void)
   return count;
 }
 ```
+
+This function, `freemem`, is the core implementation for calculating the total amount of free physical memory available to the kernel. It works by iterating through a linked list of free memory pages.
+
+-   **`struct run *r;`**: Declares a pointer `r` which will be used to traverse the list of free pages. Each node in the list is a `struct run`.
+-   **`acquire(&kmem.lock);`**: Before accessing the shared free list (`kmem.freelist`), it acquires a lock. This is crucial in a multi-core system to prevent race conditions where multiple CPUs might try to allocate or free memory at the same time.
+-   **`r = kmem.freelist;`**: It initializes `r` to point to the head of the free list. `kmem.freelist` is the starting point of the linked list of all available memory pages.
+-   **`while (r)`**: It loops as long as `r` is not null, meaning there are still free pages in the list to count.
+-   **`count += PGSIZE;`**: For each free page (`run`) it encounters, it adds `PGSIZE` (the size of a single page, typically 4096 bytes) to the total `count`.
+-   **`r = r->next;`**: It moves to the next page in the linked list.
+-   **`release(&kmem.lock);`**: After it has finished traversing the list, it releases the lock, allowing other parts of the kernel to access the memory allocator again.
+-   **`return count;`**: Finally, it returns the total calculated free memory in bytes.
 
 2. Since the system call dispatcher (`syscall()` in `/kernel/syscall.c`) would index into `[SYS_freemem] sys_freemem` to run `sys_freemem` in `sysproc.c`, we should:
 
