@@ -26,8 +26,10 @@ The document will try to explore and explain the original `xv6-OS` code in great
 > **BOOT SEQUENCE**
 > 
 > Isn't it just amazing to see how the electrons become interactive?
+> 
 > ![teachingmiku](https://github.com/user-attachments/assets/99c46fe5-eb5b-407f-8b45-2d183b42474e)
 
+## Boot Sequence
 
 ### ONE: Power on and Load Kernel into Memory
 
