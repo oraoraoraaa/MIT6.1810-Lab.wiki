@@ -7,11 +7,15 @@ The document will try to explore and explain the original `xv6-OS` code in great
 
 
 # Table of Contents
-- [Chapter 2](#chapter2) 
+- [Chapter 2: Operating System Organization](#chapter2) 
 
     -- [Boot Sequence](#chapter2BootSequence)
 
     -- [Systemcall Procedure](#chapter2SystemcallProcedure)
+
+- [Chapter 4: Traps and System Calls](#chapter4)
+
+    -- [System Calls Arguments](#chapter4SystemCallsArguments)
 
 - [Reference](#reference) 
 
@@ -904,6 +908,272 @@ Don't forget to add this to `Makefile` to include it in the compilation.
 
 ![WIKIC2systemcallProcedureResult](https://github.com/user-attachments/assets/ab2b36a9-6aa2-4040-aa3e-96c5f97ae163)
 
+
+
+<a name='chapter4'/>
+
+# Chapter 4: Traps and System Calls
+
+<a name = 'chapter4SystemCallsArguments'/>
+
+> Operating systems are not abstract theories; they are living, breathing pieces of software.
+> 
+> ![shiroiyuki](https://github.com/user-attachments/assets/acf10804-4155-46cc-9894-4f1ac3c4e08f)
+
+## System Calls Arguments
+
+System call arguments start out in the user registers, and are then moved to the trap frame by the kernel trap code. 
+
+### `argint`, `argaddr`, `argfd` and `argraw`
+
+The kernel functions `argint`, `argaddr`, and `argfd` retrieve the n ’th system call argument from the trap frame as an integer, pointer, or a file descriptor. Among them, `argint` and `argaddr` will call `argraw` in `/kernel/syscall.c` to retrieve the raw data stored in the registers:
+
+```C
+/* Return 64 bits value from registers directly */
+static uint64
+argraw (int n)
+{
+  struct proc *p = myproc ();
+  switch (n)
+    {
+    case 0:
+      return p->trapframe->a0;
+    case 1:
+      return p->trapframe->a1;
+    case 2:
+      return p->trapframe->a2;
+    case 3:
+      return p->trapframe->a3;
+    case 4:
+      return p->trapframe->a4;
+    case 5:
+      return p->trapframe->a5;
+    }
+  panic ("argraw");
+  return -1;
+}
+
+// Fetch the nth 32-bit system call argument.
+/* Cast the raw data value to int */
+void
+argint (int n, int *ip)
+{
+  *ip = argraw (n);
+}
+
+// Retrieve an argument as a pointer.
+// Doesn't check for legality, since
+// copyin/copyout will do that.
+/* View the raw data value as pointer */
+void
+argaddr (int n, uint64 *ip)
+{
+  *ip = argraw (n);
+}
+```
+
+`argfd` will take `pfd`(pointer to file descriptor) and `pf` (pointer to file structure) as input.
+
+```C
+static int
+argfd(int n, int *pfd, struct file **pf)
+{
+  int fd;
+  struct file *f;
+
+  argint(n, &fd);
+  if(fd < 0 || fd >= NOFILE || (f=myproc()->ofile[fd]) == 0)
+    return -1;
+  if(pfd)
+    *pfd = fd;
+  if(pf)
+    *pf = f;
+  return 0;
+}
+```
+
+The function does:
+
+1. Fetch the nth system call argument as an integer:
+
+```C
+argint(n, &fd);
+```
+
+This gets the file descriptor number (`fd`) from the system call arguments.
+
+2. Validate the file descriptor:
+
+- `fd < 0 || fd >= NOFILE`: Checks if fd is within valid range.
+
+> `NOFILE` is defined in `param.h`:
+> 
+> ```C
+> #define NPROC        64  // maximum number of processes
+> #define NCPU          8  // maximum number of CPUs
+> #define NOFILE       16  // open files per process
+> #define NFILE       100  // open files per system
+> /* Existing code ... */
+> ```
+
+- `(f=myproc()->ofile[fd]) == 0`: Checks if the file descriptor corresponds to an open file by retrieving the `struct file` pointer from the process's open file table. If the pointer is null, the file is not open.
+
+> `myproc()` in `/kernel/proc.c` will return the current `struct proc *`, or zero if none.
+> 
+> ```C
+> struct proc*
+> myproc(void)
+> {
+>   push_off();
+>   struct cpu *c = mycpu();
+>   struct proc *p = c->proc;
+>   pop_off();
+>   return p;
+> }
+> ```
+> 
+> `ofile[fd]` declared in `/kernel/proc.h` will keep track of all opened files within its process.
+> 
+> ```C
+>   struct file *ofile[NOFILE];  // Open files
+> ```
+
+3. If invalid, Returns `-1` to indicate an error. 
+
+If valid:
+- If `pfd` is not `NULL`, stores the file descriptor number in `*pfd`.
+- If `pf` is not `NULL`, stores the pointer to the struct file in `*pf`.
+- Returns `0` for success.
+
+### Read or Write Passed Pointer
+
+Some system calls pass pointers as arguments, and the kernel must use those pointers to read or write user memory. The `write` system call, for example, passes the kernel a user-space pointer to the data to be written. Such pointers pose two challenges:
+
+1. First, the user program may be buggy or malicious, and may pass the kernel an invalid pointer or a pointer intended to trick the kernel into accessing kernel memory instead of user memory.
+
+2. Second, the xv6 kernel page table mappings are not the same as the user page table mappings, so the kernel cannot use ordinary instructions to load or store from user-supplied addresses.
+
+In other words, when a user program passes a pointer (e.g., a string or buffer) to a system call, the kernel must safely access the memory at that address. We will see how kernel does this with the example of `fetchstr` in `/kernel/syscall.c`.
+
+`fetchstr` takes the user-program-provided address `addr`, a buffer to be written `buf` and the maximum byte to be written `max` as arguments:
+
+```C
+// Fetch the nul-terminated string at addr from the current process.
+// Returns length of string, not including nul, or -1 for error.
+int
+fetchstr (uint64 addr, char *buf, int max)
+{
+  struct proc *p = myproc ();
+  if (copyinstr (p->pagetable, buf, addr, max) < 0)
+    return -1;
+  return strlen (buf);
+}
+```
+
+We can see that it calls `copyinstr` to do the hard work, and if succeed, return the actual length of fetched string.
+
+Let's take a look into `copyinstr` in `/kernel/vm.c`:
+
+The function takes user process's page table `pagetable`, the address to be written `dst`, the user-provided virtual address `srcva` and max bytes to written `max` as arguments.
+
+```C
+// Copy a null-terminated string from user to kernel.
+// Copy bytes to dst from virtual address srcva in a given page table,
+// until a '\0', or max.
+// Return 0 on success, -1 on error.
+int
+copyinstr (pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
+{
+  uint64 n, va0, pa0;
+  int got_null = 0;
+
+  while (got_null == 0 && max > 0)
+    {
+      va0 = PGROUNDDOWN (srcva);
+      pa0 = walkaddr (pagetable, va0);
+      if (pa0 == 0)
+        return -1;
+      n = PGSIZE - (srcva - va0);
+      if (n > max)
+        n = max;
+
+      char *p = (char *)(pa0 + (srcva - va0));
+      while (n > 0)
+        {
+          if (*p == '\0')
+            {
+              *dst = '\0';
+              got_null = 1;
+              break;
+            }
+          else
+            {
+              *dst = *p;
+            }
+          --n;
+          --max;
+          p++;
+          dst++;
+        }
+
+      srcva = va0 + PGSIZE;
+    }
+  if (got_null)
+    {
+      return 0;
+    }
+  else
+    {
+      return -1;
+    }
+}
+```
+
+Since `pagetable` is not the current page table, `copyinstr` uses `walkaddr` (which calls walk) to look up `srcva` in `pagetable`, yielding physical address `pa0`.
+
+> `walkaddr` takes user process's page table `pagetable` and user-provided virtual address `va` as arguments:
+> 
+> ```C
+> // Look up a virtual address, return the physical address,
+> // or 0 if not mapped.
+> // Can only be used to look up user pages.
+> uint64
+> walkaddr (pagetable_t pagetable, uint64 va)
+> {
+>   pte_t *pte;
+>   uint64 pa;
+> 
+>   if (va >= MAXVA)
+>     return 0;
+> 
+>   pte = walk (pagetable, va, 0);
+>   if (pte == 0)
+>     return 0;
+>   if ((*pte & PTE_V) == 0)
+>     return 0;
+>   if ((*pte & PTE_U) == 0)
+>     return 0;
+>   pa = PTE2PA (*pte);
+>   return pa;
+> }
+> ```
+> 
+> `walkaddr` calls `walk(pagetable, va0, 0)` to find the actual physical page table entry (`pte`) for the user’s virtual address. Then, it checks that the `pte` is valid (`PTE_V`) and accessible to user code (`PTE_U`). Here, `walkaddr` checks that the user-supplied virtual address is part of the process’s user address space, so programs cannot trick the kernel into reading other memory. After checking, it extracts the physical address (`pa`) from the `pte` using `pa = PTE2PA (*pte)`.
+> 
+> The return physical address is stored in `pa0` in `copyinstr`.
+> 
+> `walk` will traverse the page table and find the corresponding page table entry. We will skip the details of it for now. However, it's necessary to understand its arguments.
+> 
+> ```C
+> // Return the address of the PTE in page table pagetable
+> // that corresponds to virtual address va.  If alloc!=0,
+> // create any required page-table pages.
+> pte_t * walk (pagetable_t pagetable, uint64 va, int alloc);
+> ```
+
+In xv6, the kernel’s page table is set up so that every physical address in RAM is mapped at the same virtual address in the kernel’s address space. For example, physical address `0x80000000` is mapped to virtual address `0x80000000` in the kernel.
+
+This means that once copyinstr has the physical address (`pa0`), it can safely copy bytes from `(char *)(pa0 + offset)` to the kernel buffer `dst`. The kernel does not need to switch page tables or do anything special; it can just dereference the pointer and copy the data.
 
 
 
