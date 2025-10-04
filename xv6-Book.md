@@ -7,6 +7,10 @@ The document will try to explore and explain the original `xv6-OS` code in great
 
 
 # Table of Contents
+- [Chapter 1: Operating System Interfaces](#chapter1)
+
+    -- [File System](#chapter1FileSystem)
+
 - [Chapter 2: Operating System Organization](#chapter2) 
 
     -- [Boot Sequence](#chapter2BootSequence)
@@ -23,6 +27,196 @@ The document will try to explore and explain the original `xv6-OS` code in great
 
     -- [Array of Function Pointers](#referenceArrayOfFunctionPointers)
 
+
+<a name='chapter1'/>
+
+# Chapter 1: Operating System Interfaces
+
+<a name='chapter1FileSystem'/>
+
+> **FILE SYSTEM**
+> 
+> "Bad programmers worry about the code. Good programmers worry about data structures and their relationships."
+> 
+> Linus Torvalds
+> 
+> ![fujishirodai](https://github.com/user-attachments/assets/8c82c442-84b8-4275-9271-3a18222a48d3)
+
+## File System
+
+`xv6` uses a simple file system with the following components:
+
+- Inodes: Metadata for files and directories.
+- Directories: Special files mapping names to inode numbers.
+- Blocks: Data storage units.
+
+![WIKIC1inode](https://github.com/user-attachments/assets/6ea70629-98bb-47f8-b67f-5664b2d016f1)
+
+There's a map in each directory that gives the corresponding information of `filename` and `inode number`. When accessing a file using the filename, the system jumps to the inode using this information. The inode stores the block numbers in memory it points to, and use the blocks for saving the actual file.
+
+The structure in more details can be represented with the following graph:
+
+![WIKIC1fileSystem](https://github.com/user-attachments/assets/6cd00003-69f5-4d47-979f-95092847585e)
+
+> The size of a block is defined in `/kernel/fs.h`
+> 
+> ```C
+> // On-disk file system format.
+> // Both the kernel and user programs use this header file.
+> 
+> 
+> #define ROOTINO  1   // root i-number
+> #define BSIZE 1024  // block size
+> /* Existing code ... */
+> ```
+
+### Directory is A FILE
+
+In xv6, a directory like `/user/some_path` is just a special file named `some_path`. It contains a list of **directory entries** (`de0`, `de1`, ... in graph).
+
+This is the code of `dirent` in `/kernel/fs.h`:
+
+```C
+// Directory is a file containing a sequence of dirent structures.
+#define DIRSIZ 14
+
+struct dirent {
+  ushort inum;
+  char name[DIRSIZ];
+};
+```
+
+We can see that each `dirent` contains a unsigned short number `inum`, the number of inode, and the name of the file `name[DIRSIZ]`.
+
+This is the map between the file name and the inode number. 
+
+> It's possible that multiple file names point to one single inode, and this means that these different file names are underlying the same file.
+
+### Inodes
+
+Files and directories are represented by on-disk data structures called inodes. The kernel keeps a copy of active inodes in memory.
+
+`struct inode` in `/kernel/file.h` is the in-memory representation of an on-disk inode. It contains metadata about a file or directory, but not the file's name.
+
+```C
+// in-memory copy of an inode
+struct inode {
+  uint dev;           // Device number
+  uint inum;          // Inode number
+  int ref;            // Reference count
+  struct sleeplock lock; // protects everything below here
+  int valid;          // inode has been read from disk?
+
+  // copy of disk inode
+  short type;         // File type
+  short major;
+  short minor;
+  short nlink;        // Number of links to file
+  uint size;
+  uint addrs[NDIRECT+1]; // Pointers to data blocks
+};
+```
+
+> On-Disk vs. In-Memory Inodes
+> 
+> It's crucial to understand that there are two different "versions" of an inode:
+> 
+> 1.  **On-Disk Inode (`struct dinode`)**: This is the version that is permanently stored on the hard disk or SSD. Its structure is defined in `/kernel/fs.h`. It contains only the essential, persistent metadata: file type, size, link count, and the addresses of its data blocks. It is compact and contains nothing that is only relevant while the system is running.
+> 
+> ```C
+> // On-disk inode structure
+> struct dinode {
+>   short type;           // File type
+>   short major;          // Major device number (T_DEVICE only)
+>   short minor;          // Minor device number (T_DEVICE only)
+>   short nlink;          // Number of links to inode in file system
+>   uint size;            // Size of file (bytes)
+>   uint addrs[NDIRECT+1];   // Data block addresses
+> };
+> ```
+> 
+> 2.  **In-Memory Inode (`struct inode`)**: This is the version the kernel works with in RAM. As you can see from the struct definition above, it contains a full copy of the on-disk inode's fields (`type`, `nlink`, `size`, etc.), but adds extra fields that are needed for managing the inode while it's in use:
+>     *   `ref` (Reference Count): Counts how many in-memory references point to this inode. The kernel won't discard an inode from memory as long as its reference count is greater than zero.
+>     *   `lock` (Sleep Lock): A lock to prevent race conditions when multiple processes try to access the same inode simultaneously.
+>     *   `valid`: A flag indicating whether the in-memory inode's data has been loaded from the disk and is valid.
+> 
+> **Why the separation?**
+> 
+> This design is all about **efficiency**. Disk access is extremely slow compared to memory access. The kernel can't go to the disk every time it needs to read a file's size. Instead, when an inode is first needed, the kernel:
+> 1.  Reads the `struct dinode` from the disk.
+> 2.  Copies its contents into an in-memory `struct inode`.
+> 3.  Initializes the memory-only fields (`ref`, `lock`, etc.).
+> 4.  Keeps this in-memory copy in a cache (`itable`).
+> 
+> All subsequent operations on the file use this fast, in-memory copy. If the inode is modified (e.g., the file size changes), the kernel updates the in-memory copy and marks it as "dirty." The changes are only written back to the on-disk `dinode` later, either periodically or when the inode is no longer in use. This strategy dramatically reduces disk I/O and improves system performance.
+
+- `uint addrs[NDIRECT + 1]` (`NDIRECT` is 12): This array holds the addresses of the data blocks that contain the file's content.
+    - `addrs[0]` to `addrs[11]` are **direct pointers** to data blocks.
+    - `addrs[12]` is an **indirect pointer**: it points to a block that itself contains an array of more block addresses.
+
+This design is typical in UNIX-like file systems to balance simplicity with support for large files.
+
+The kernel caches active inodes in an in-memory table called `itable`.
+
+```C
+struct {
+  struct spinlock lock;
+  struct inode inode[NINODE];
+} itable;
+```
+
+An inode number (`inum`) refers to an inode's position on the disk. To use an inode, the kernel scans the `itable` for an entry with the correct `inum`. If not found, it allocates an entry in the `itable`, reads the inode from the disk, and caches it.
+
+> **Additional Information**
+> 
+> An inode describes a single unnamed file. The inode disk structure holds metadata: the file's type, its size, the number of links referring to it, and the list of blocks holding the file's content.
+> 
+> The inodes are laid out sequentially on disk. Each inode has a unique number (`inum`) that identifies its position on the disk.
+> 
+> The kernel keeps the `itable` as an in-memory cache of active inodes. This provides a single place to synchronize access from multiple processes and avoids repeated disk reads. The in-memory inodes also include bookkeeping information not stored on disk, like the reference count (`ref`).
+
+### File Descriptors
+
+A file descriptor is a small, non-negative integer that a process uses to identify an open file.
+
+Each process has its own private table of open files, which is an array of pointers to `struct file`. This table is the `ofile` field in `struct proc` (`/kernel/proc.h`).
+
+```C
+// Per-process state
+struct proc {
+  // ...
+  struct file *ofile[NOFILE];  // Open files
+  // ...
+};
+```
+
+The file descriptor is simply the **index** into this `ofile` array. For example, if a process opens a file and the kernel returns file descriptor `3`, it means that `p->ofile[3]` now points to a `struct file` that represents the open file.
+
+### `struct stat`
+
+`struct stat` (`/kernel/stat.h`) is a user-facing structure that holds file metadata. It's a clean way for the kernel to provide file information without exposing internal kernel structures like `struct inode`.
+
+```C
+#define T_DIR     1   // Directory
+#define T_FILE    2   // File
+#define T_DEVICE  3   // Device
+
+struct stat {
+  int dev;     // File system's disk device
+  uint ino;    // Inode number
+  short type;  // Type of file
+  short nlink; // Number of links to file
+  uint64 size; // Size of file in bytes
+};
+```
+
+When a user program calls `fstat(fd, &st)`, the kernel performs these steps:
+1.  It uses the file descriptor `fd` to index into the current process's `ofile` table (`p->ofile[fd]`).
+2.  This gives it a pointer to the `struct file` for the open file.
+3.  The `struct file` contains a pointer to the in-memory `struct inode`.
+4.  The kernel reads the metadata from the `struct inode` and copies it into the `struct stat` that the user provided.
+
+In summary, the file descriptor is the key that connects a user's request to the kernel's internal representation of an open file.
 
 <a name='chapter2'/>
 
