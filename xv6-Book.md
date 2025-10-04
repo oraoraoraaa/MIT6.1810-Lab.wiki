@@ -916,6 +916,7 @@ Don't forget to add this to `Makefile` to include it in the compilation.
 
 <a name = 'chapter4SystemCallsArguments'/>
 
+> **SYSTEM CALLS ARGUMENTS**
 > Operating systems are not abstract theories; they are living, breathing pieces of software.
 > 
 > ![shiroiyuki](https://github.com/user-attachments/assets/acf10804-4155-46cc-9894-4f1ac3c4e08f)
