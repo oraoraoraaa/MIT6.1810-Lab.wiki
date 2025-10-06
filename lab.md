@@ -19,9 +19,10 @@ The document links directly to the actual code of xv6. Make sure you are in the 
 
 > **SANDBOX A COMMAND**
 > 
-> Be aware of bit masking!
+> Ramen is god!!
 > 
 > ![ramenhokuto](https://github.com/user-attachments/assets/58f505bf-1bd7-4e16-bad4-d809a00f8914)
+> Location: ラーメン北斗（吹田本店）〒565-0862 大阪府吹田市津雲台７丁目１
 
 ## Sandbox a Command
 > ORIGINAL INSTRUCTIONS
