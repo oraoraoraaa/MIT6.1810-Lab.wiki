@@ -17,6 +17,12 @@ The document links directly to the actual code of xv6. Make sure you are in the 
 
 <a name='labsyscallSandboxACommand'/>
 
+> **SANDBOX A COMMAND**
+> 
+> Be aware of bit masking!
+> 
+> ![ramenhokuto](https://github.com/user-attachments/assets/58f505bf-1bd7-4e16-bad4-d809a00f8914)
+
 ## Sandbox a Command
 > ORIGINAL INSTRUCTIONS
 > 

@@ -11,4 +11,4 @@ Move to different categories to see details.
 # Table of Contents
 
 - [xv6 Book](https://github.com/oraoraoraaa/MIT6.1810-Lab/wiki/xv6-Book)
-- [Lab]()
+- [Lab](https://github.com/oraoraoraaa/MIT6.1810-Lab/wiki/lab)
