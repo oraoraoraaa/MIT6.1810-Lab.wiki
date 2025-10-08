@@ -1,6 +1,6 @@
 # Preface
 
-This wiki digs to deeper details of the [`xv6 book`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/util/Reference/book-riscv-rev5.pdf).
+This wiki page digs to deeper details of the [`xv6 book`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/util/Reference/book-riscv-rev5.pdf).
 
 The document will try to explore and explain the original `xv6-OS` code in great detail, to fully understand the way `xv6-OS` is running.
 
