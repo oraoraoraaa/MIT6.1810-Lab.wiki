@@ -7,6 +7,7 @@ This wiki page keeps a record of some useful debugging tricks and skills.
 - [`gdb`](#gdb)
     - [Useful GDB Commands for xv6 Debugging](#useful-gdb-commands-for-xv6-debugging)
     - [Set up and Use `gdb` in Mac OS](#set-up-and-use-gdb-in-mac-os)
+        - [`riscv64-elf-gdb` Setup](#riscv64-elf-gdb-setup)
         - [Connect to `qemu`](#connect-to-qemu)
         - [Add a Breakpoint at User File](#add-a-breakpoint-at-user-file)
     - [Common Debugging Scenarios](#common-debugging-scenarios)
@@ -65,7 +66,7 @@ Then reload your shell configuration:
 source ~/.zshrc
 ```
 
-> **Differences between `gdb` and `riscv64-elf-gdb`**
+> **DIFFERENCES BETWEEN `gdb` AND `riscv64-elf-gdb`**
 > 
 > The regular `gdb` is designed to debug programs for your host machine (in this case, macOS on ARM64 architecture). However, when working with MIT 6.1810 and xv6, you're debugging code that runs on the RISC-V architecture, which is a completely different instruction set.
 > 
@@ -168,7 +169,7 @@ The above example shows setting a breakpoint in the user program `user/attack.c`
 
 > **UNDERSTANDING SYMBOL FILES AND ADDRESS SPACE**
 > 
-> **What is a symbol file?**
+> **Again, what is a symbol file?**
 > 
 > A symbol file contains debugging information that maps between:
 > - Source code (function names, variable names, line numbers)
