@@ -12,3 +12,4 @@ Move to different categories to see details.
 
 - [xv6 Book](https://github.com/oraoraoraaa/MIT6.1810-Lab/wiki/xv6-Book)
 - [Lab](https://github.com/oraoraoraaa/MIT6.1810-Lab/wiki/lab)
+- [Debugging](https://github.com/oraoraoraaa/MIT6.1810-Lab/wiki/debugging)
