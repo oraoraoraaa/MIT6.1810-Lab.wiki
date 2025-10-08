@@ -10,6 +10,8 @@ The document links directly to the actual code of xv6. Make sure you are in the 
 
     -- [Sandbox a command](#labsyscallSandboxACommand)
 
+    -- [Sandbox with allowed pathnames](#labsyscallSandboxWithAllowedPathnames)
+
 
 <a name='labsyscall'/>
 
@@ -211,3 +213,108 @@ syscall (void)
 Note that we set `p->trapframe->a0` to `-1` in order to return an error message instead of call `return -1` directly. That's because every system call is invoked by the trap handler `usertrap()` in `/kernel/trap.c`. For more details, check the [Systemcall Procedure in wiki page xv6 book](https://github.com/oraoraoraaa/MIT6.1810-Lab/wiki/xv6-Book#chapter2SystemcallProcedure).
 
 And after the trap handler calling `syscall()`, it will run its own `prepare_return()`, which will read register values that `syscall()` written into when returning. And register `a0` records return value, setting it to `-1` indicates error.
+
+<a name='labsyscallSandboxWithAllowedPathnames'/>
+
+## Sandbox with allowed pathnames
+
+> **ORIGINAL INSTRUCTION**
+> 
+> In this assignment you will extend the sandbox to allow masked open and exec system calls based on the pathname they use. The second argument of sys_interpose is the pathname allowed. If open or exec is masked but the pathname matches the allowed pathname, then these system calls should be allowed.
+> 
+> When you're done, you should see output like this:
+> 
+> ```bash
+> $ sandbox 32768 README grep xv6 README
+> xv6 is a re-implementation of Dennis Ritchie's and Ken Thompson's Unix
+> Version 6 (v6).  xv6 loosely follows the structure and style of v6,
+> xv6 is inspired by John Lions's Commentary on UNIX 6th Edition (Peer
+> (kaashoek,rtm@mit.edu).  The main purpose of xv6 is as a teaching
+> 
+> $ sandbox 32768 README grep xv6 x
+> grep: cannot open x
+> ```
+> In this example, the sandbox allows open calls that access README, but not any other file (e.g., x).
+> 
+> Your solution is correct if it passes the sandbox tests in make grade:
+> 
+> ```Shell
+> $ make grade
+> ...
+> == Test sandbox_mask == 
+> $ make qemu-gdb
+> sandbox_mask: OK (9.5s) 
+> == Test sandbox_fork == 
+> $ make qemu-gdb
+> sandbox_fork: OK (0.3s) 
+> == Test sandbox_path == 
+> $ make qemu-gdb
+> sandbox_path: OK (1.1s) 
+> == Test sandbox_most == 
+> $ make qemu-gdb
+> sandbox_most: OK (0.8s) 
+> == Test sandbox_minus == 
+> $ make qemu-gdb
+> sandbox_minus: OK (1.1s) 
+> ...
+>   
+> ```
+> 
+> Some hints:
+> 
+> - Modify sys_interpose() to remember the allowed pathname. argstr will be handy to retrieve the pathname. You can declare a buffer of size MAXPATH in the proc struct.
+> 
+> - If open or exec are masked, check if the pathname matches the allowed pathname. If so, allow the execution of those system calls.
+
+Since this lab is simple and the instruction is clear, we would only emphasis a small detail when implementing it.
+
+In `/kernel/syscall.c`, we should add another logic to check if the argument path matches the allowed path:
+
+```C
+/* Existing code ... */
+  if (num > 0 && num < NELEM (syscalls) && syscalls[num])
+    {
+      // Check if the requesting system call is masked
+      // Check allowed path for open and exec
+      if ((num == SYS_open || num == SYS_exec)
+          && ((p->maskedSyscall >> num) & 1))
+        {
+          char buf[MAXPATH];
+          argstr (0, buf, MAXPATH);
+          if (!strncmp (buf, p->allowedPath, MAXPATH))
+            {
+            }
+          else
+            {
+              p->trapframe->a0 = -1;
+              return;
+            }
+        }
+
+      // Use num to lookup the system call function for num, call it,
+      // and store its return value in p->trapframe->a0
+      p->trapframe->a0 = syscalls[num]();
+    }
+/* Existing code ... */
+```
+
+Note that the `argstr` function should read the first argument here. That's because for `open(path, ...)` and `exec(path, ...)`, the first argument is the pathname.
+
+It's different from the case `interpose(mask, path)`, where the first argument is the mask (an integer), and the second argument is the pathname, so in `/kernel/sysproc.c`, we use `argstr(1, path, MAXPATH)`.
+
+```C
+uint64
+sys_interpose (void)
+{
+  struct proc *p = myproc ();
+  int mask;
+  char buf[MAXPATH];
+
+  argint (0, &mask);
+  argstr (1, buf, MAXPATH);
+
+  p->maskedSyscall = mask;
+  strncpy (p->allowedPath, buf, MAXPATH);
+  return 0;
+}
+```
