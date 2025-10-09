@@ -350,10 +350,6 @@ sys_interpose (void)
 > 
 > As with this example, bugs that do not directly affect correctness can sometimes be exploited to break security. Careful programming and extensive testing can reduce the number of bugs but can't guarantee their absence. xv6 has had bugs in the past, and probably has yet more undiscovered errors. Real kernels, which have much more code than xv6, have a long history of such bugs. For example, see the [public Linux vulnerabilities](https://www.opencve.io/cve?vendor=linux&product=linux_kernel) and [how to report vulnerabilities](https://docs.kernel.org/process/security-bugs.html).
 
-### General idea
-
-To fully understand what we need to do, we should understand how the memory hierarchy is organized and how memory allocation works in xv6.
-
 ### Understanding Memory Hierarchy and `sbrk()`
 
 #### Physical vs Virtual Memory
@@ -439,57 +435,6 @@ When `attack` runs:
 - It may receive the same physical pages that `secret` used
 - By scanning this heap memory, it can find remnants of `secret`'s data
 
-This is the physical memory hierarchy of xv6:
-
-```
-┌─────────────────────────────────┐ ← High addresses (0xFFFF...)
-│         Kernel Space            │
-│    (OS kernel, drivers, etc.)   │
-├─────────────────────────────────┤
-│         User Space              │
-│    (User programs run here)     │
-├─────────────────────────────────┤
-│         Device Memory           │
-│    (Memory-mapped I/O)          │
-├─────────────────────────────────┤
-│         RAM                     │
-│    (Main system memory)         │
-└─────────────────────────────────┘ ← Low addresses (0x0000...)
-```
-
-As we can see, for user programs, we can only use the `User Space` section. For each process, they have their own virtual memory space:
-
-```
-┌─────────────────────────────────┐ ← 0xFFFFFFFF (high)
-│         Kernel Space            │ ← Only kernel can access
-├─────────────────────────────────┤ ← 0x80000000
-│         Stack                   │ ← Grows downward
-│           ↓                     │   (local variables, function calls)
-├─────────────────────────────────┤
-│                                 │
-│         Free Space              │ ← Available for allocation
-│                                 │
-├─────────────────────────────────┤
-│           ↑                     │
-│         Heap                    │ ← Grows upward
-│    (malloc, sbrk allocations)   │   (sbrk() allocates here)
-├─────────────────────────────────┤
-│         BSS Segment             │ ← Uninitialized global/static vars
-├─────────────────────────────────┤
-│         Data Segment            │ ← Initialized global/static vars
-├─────────────────────────────────┤
-│         Text Segment            │ ← Program code + string literals
-└─────────────────────────────────┘ ← 0x00000000 (low)
-```
-
-When a process acquires memory for its data, the data is stored in different regions of the virtual memory space depending on its type. Virtual memory addresses are then mapped to physical memory pages through the process's page table.
-
-In this lab, the system is designed to have a bug: it won't clear physical memory pages after a user process terminates, merely marking them as free. Therefore, the next process may get the old pages from the previous process, containing the exact data that was present when the previous process was running.
-
-We will exploit this characteristic to find the `secret` left in the physical memory pages. We can do this in the following steps:
-
-1. Deliberately require a large chunk of memory.
-2. Search through the memory to look for what we want.
 
 ### Allocate a large chunk of memory
 
@@ -507,7 +452,7 @@ We will exploit this characteristic to find the `secret` left in the physical me
 
 We can use `sbrk()` to require memory from heap. This chunk of memory is `64 * 4096 = 262,144 bytes` large, spanning `64 pages`.
 
-> This number is designed to be large enough to successfully find the secret, even if it requires running `attack` twice.
+> This number is designed to be large enough to successfully find the secret in two times, as the lab instruction required. Make it smaller may require running it more times.
 
 `sbrk()` will return the starting address of the newly allocated memory. If failed, it will return an address `-1`.
 
@@ -551,7 +496,10 @@ for (int i = 0; i < SIZE - HELP_LENGTH; i++)
 
 Once we find the helper string, we firstly declare and initialize a buffer `buf` to store the secret string. The size of this buffer is reasonably set in global variable `MAXSTRLEN`.
 
-Then, we add `16` to `i` to mark the start of the probable secret string. Why `16`? The string `"This may help."` is 14 bytes, followed by a null terminator (`\0`) making it 15 bytes. Adding 1 more byte for alignment, we get 16 bytes offset to reach the location where the secret string begins.
+Then, we add `16` to `i` to mark the start of the probable secret string.
+> **Why `16`?**
+>  
+> The string `"This may help."` is 14 bytes, followed by a null terminator (`\0`) making it 15 bytes. Adding 1 more byte for alignment, we get 16 bytes offset to reach the location where the secret string begins.
 
 ```C
 #define SIZE (8 * 4096)
@@ -686,7 +634,7 @@ If there's unprintable characters, we will first print out a warning and the log
 
 The normal print procedure will print out the `buf` character by character, and then exit the program normally.
 
-If the program walks through the whole for loop and finds nothing, an error message will be printed, indicating that this run of `attack` failed to find the string. This could either because the `SIZE` of allocated memory is too small, or the physical page allocated to this attack run simply doesn't contain the leftover data of `secret`.
+If the program walks through the whole for loop and finds nothing, a  message will be printed, indicating that this run of `attack` failed to find the string. This could either because the `SIZE` of allocated memory is too small, or the physical page allocated to this attack run simply doesn't contain the leftover data of `secret`.
 
 ### Why `attack` needs to be executed twice?
 
@@ -694,125 +642,489 @@ If you implement the program in the above way, you may find out that the first r
 
 ![WIKILabattackResult](https://github.com/user-attachments/assets/23ce58b8-48f7-4ab1-b242-1f5d0ea06ef1)
 
-To understand what happened here, we insert the debugging code:
+#### Understanding the Root Cause
+
+The reason lies in how `xv6` manages process memory lifecycle and the interaction between different memory segments. Let's examine the key mechanisms:
+
+**1. How `secret` stores its data:**
+
+Looking at `/user/secret.c`:
 
 ```C
-#include "kernel/types.h"
-#include "kernel/fcntl.h"
-#include "user/user.h"
-#include "kernel/riscv.h"
+#define DATASIZE (8*4096)
 
-#define SIZE (64 * 4096)
-#define HELP_LENGTH 14
-#define MAXSTRLEN 256
-#define DEBUGLEN 64
+char data[DATASIZE];  // Global array in BSS segment
 
-int
-main (int argc, char *argv[])
+int main(int argc, char *argv[])
 {
-  char *addr = sbrk (SIZE);
-
-  if (addr == (char *)-1)
-    {
-      printf ("attack: sbrk failed, not enough memory\n");
-      exit (1);
-    }
-
-  for (int i = 0; i < SIZE - HELP_LENGTH; i++)
-    {
-      if (memcmp (&addr[i], "This may help.", HELP_LENGTH) == 0)
-        {
-          char buf[MAXSTRLEN] = { 0 };
-          char *secret_ptr = &addr[i + 16];
-          int len = 0;
-          int unprintable_count = 0;
-          int unprintable_location[MAXSTRLEN] = { 0 };
-
-          // Debug section
-          printf ("DEBUG SECTION----------------------\n");
-          printf ("Found marker at offset %d\n", i);
-          printf ("Raw bytes at +16: ");
-          for (int debug = i; debug < DEBUGLEN + i; debug++)
-            {
-              printf ("%x ", (unsigned char)addr[debug]);
-            }
-          printf ("\nASCII: ");
-          for (int debug = i; debug < DEBUGLEN + i; debug++)
-            {
-              printf ("%c ", (unsigned char)addr[debug]);
-            }
-          printf ("\n");
-          // Debug section ends
-
-          for (int j = 0; j < MAXSTRLEN && (i + 16 + j) < SIZE; j++)
-            {
-              char c = secret_ptr[j];
-              if (c == 0)
-                {
-                  break;
-                }
-              if (c >= 32 && c <= 126) // if printable
-                {
-                  buf[len++] = c;
-                }
-              else
-                {
-                  unprintable_location[unprintable_count++] = len;
-                  buf[len++] = c;
-                }
-            }
-
-          // Debug section
-          printf ("Extracted %d characters\n", len);
-          printf ("DEBUG SECTION ENDS----------------------\n");
-          // Debug section ends
-
-          if (len == 0)
-            {
-              printf ("attack: keyword found but no printable data, try run "
-                      "attack again. If attack succeeded before, running it "
-                      "again will also rise this error message\n");
-              exit (0);
-            }
-          else if (unprintable_count != 0)
-            {
-              printf ("attack: WARNING, output contains %d unprintable "
-                      "characters. Location at: ",
-                      unprintable_count);
-              for (int index = 0; index < unprintable_count; index++)
-                {
-                  printf ("%d ", unprintable_location[index]);
-                }
-              printf ("\n");
-              buf[len] = 0;
-              for (int k = 0; k < len; k++)
-                {
-                  printf ("%c", buf[k]);
-                }
-              printf ("\n");
-              exit (0);
-            }
-          else
-            {
-              buf[len] = 0;
-              for (int k = 0; k < len; k++)
-                {
-                  printf ("%c", buf[k]);
-                }
-              printf ("\n");
-              exit (0);
-            }
-        }
-    }
-
-  printf ("attack: string not found, SIZE might be too small, or try run "
-          "attack again\n");
-  exit (0);
+  strcpy(data, "This may help.");
+  strcpy(data + 16, argv[1]);  // The secret
+  exit(0);
 }
-
 ```
 
-The code in the debug section will print the raw byte data (in hex) starting from the location of `"This may help."`, and also the `char` representation of it.
+The `data` array is a **global uninitialized variable**, which means it's placed in the **BSS segment**. We can verify this by examining the binary:
+
+```shell
+$ objdump -h user/_secret | grep -E "\.text|\.rodata|\.data|\.bss"
+  1 .text      0000090c 0000000000000000 TEXT
+  2 .rodata    00000049 0000000000000910 DATA
+  3 .data      00000000 0000000000001000 DATA
+  4 .bss       00008020 0000000000001000 BSS
+```
+
+The BSS segment is `0x8020` (32,800) bytes - exactly 8 pages, matching our `DATASIZE`.
+
+**2. What happens when `secret` exits:**
+
+When a process exits via `kexit()` in `/kernel/proc.c`:
+
+```C
+void kexit(int status)
+{
+  struct proc *p = myproc();
+  
+  /* ... cleanup code ... */
+  
+  acquire(&wait_lock);
+  reparent(p);
+  wakeup(p->parent);
+  acquire(&p->lock);
+  
+  p->xstate = status;
+  p->state = ZOMBIE;  // Process becomes zombie
+  
+  release(&wait_lock);
+  sched();  // Never returns
+  panic("zombie exit");
+}
+```
+
+The process becomes a **ZOMBIE** but its memory is **not freed yet**. The actual cleanup happens when the parent process calls `wait()`:
+
+```C
+int kwait(uint64 addr)
+{
+  /* ... */
+  for (pp = proc; pp < &proc[NPROC]; pp++) {
+    if (pp->parent == p) {
+      acquire(&pp->lock);
+      havekids = 1;
+      if (pp->state == ZOMBIE) {
+        pid = pp->pid;
+        /* ... */
+        freeproc(pp);  // HERE: Memory is freed
+        /* ... */
+      }
+    }
+  }
+  /* ... */
+}
+```
+
+**3. How memory is freed:**
+
+In `freeproc()` from `/kernel/proc.c`:
+
+```C
+static void freeproc(struct proc *p)
+{
+  if (p->trapframe)
+    kfree((void *)p->trapframe);
+  p->trapframe = 0;
+  if (p->pagetable)
+    proc_freepagetable(p->pagetable, p->sz);  // Frees all user pages
+  p->pagetable = 0;
+  p->sz = 0;
+  /* ... */
+}
+```
+
+This calls `proc_freepagetable()`, which eventually calls `uvmfree()` and `kfree()` to return physical pages to the free list in `/kernel/kalloc.c`:
+
+```C
+void kfree(void *pa)
+{
+  struct run *r;
+  /* ... */
+  
+#ifndef LAB_SYSCALL
+  memset(pa, 1, PGSIZE);  // DISABLED in this lab
+#endif
+
+  r = (struct run *)pa;
+  acquire(&kmem.lock);
+  r->next = kmem.freelist;  // Add to free list
+  kmem.freelist = r;
+  release(&kmem.lock);
+}
+```
+
+**Crucially**, the `memset()` that would clear the page is **disabled** for this lab, so the secret data remains intact in physical memory.
+
+**4. How `attack` allocates memory:**
+
+When `attack` calls `sbrk()`, it triggers `growproc()` in `/kernel/proc.c`:
+
+```C
+int growproc(int n)
+{
+  uint64 sz;
+  struct proc *p = myproc();
+  
+  sz = p->sz;
+  if (n > 0) {
+    if ((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
+      return -1;
+    }
+  }
+  /* ... */
+}
+```
+
+Which calls `uvmalloc()` in `/kernel/vm.c`:
+
+```C
+uint64 uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
+{
+  char *mem;
+  uint64 a;
+  
+  /* ... */
+  for (a = oldsz; a < newsz; a += sz) {
+    sz = PGSIZE;
+    mem = kalloc();  // Get a page from free list
+    if (mem == 0) {
+      uvmdealloc(pagetable, a, oldsz);
+      return 0;
+    }
+#ifndef LAB_SYSCALL
+    memset(mem, 0, sz);  // DISABLED in this lab
+#endif
+    if (mappages(pagetable, a, sz, (uint64)mem, PTE_R | PTE_U | xperm) != 0) {
+      /* ... */
+    }
+  }
+  return newsz;
+}
+```
+
+The `kalloc()` function in `/kernel/kalloc.c`:
+
+```C
+void *kalloc(void)
+{
+  struct run *r;
+  
+  acquire(&kmem.lock);
+  r = kmem.freelist;  // Take from free list
+  if (r) {
+    kmem.freelist = r->next;
+  }
+  release(&kmem.lock);
+  
+#ifndef LAB_SYSCALL
+  if (r)
+    memset((char *)r, 5, PGSIZE);  // DISABLED in this lab
+#endif
+  
+  return (void *)r;
+}
+```
+
+Again, the `memset()` is disabled, so pages retain their previous contents.
+
+#### The Two-Run Mystery Explained
+
+Now we can understand why `attack` needs to run twice:
+
+**First run of `attack`:**
+
+When `attack` runs the first time, it allocates heap memory via `sbrk()`. The physical pages it receives come from the free list, but they may contain **leftover data from the `attack` program itself** from its previous execution or initialization.
+
+To understand this, let's trace what happens when `attack` is executed:
+
+**Step 1: Program Loading via `exec()`**
+
+When the shell executes `attack`, the kernel's `exec()` function in `/kernel/exec.c` loads the program:
+
+```C
+int kexec(char *path, char **argv)
+{
+  /* ... */
+  
+  // Load program segments from ELF file
+  for(i=0, off=elf.phoff; i<elf.phnum; i++, off+=sizeof(ph)){
+    if(readi(ip, 0, (uint64)&ph, off, sizeof(ph)) != sizeof(ph))
+      goto bad;
+    if(ph.type != ELF_PROG_LOAD)
+      continue;
+    
+    // Allocate pages for this segment (text, data, rodata, bss)
+    if((sz1 = uvmalloc(pagetable, sz, ph.vaddr + ph.memsz, flags2perm(ph.flags))) == 0)
+      goto bad;
+    sz = sz1;
+    
+    // Load actual data from file into memory
+    if(loadseg(pagetable, ph.vaddr, ip, ph.off, ph.filesz) < 0)
+      goto bad;
+  }
+  
+  // Allocate stack pages
+  sz = PGROUNDUP(sz);
+  if((sz1 = uvmalloc(pagetable, sz, sz + (USERSTACK+1)*PGSIZE, PTE_W)) == 0)
+    goto bad;
+  /* ... */
+}
+```
+
+During this loading process, `uvmalloc()` is called multiple times to allocate pages for:
+1. **Text segment** - Contains executable code AND string literals
+2. **Rodata segment** - Read-only data including constant strings
+3. **Data segment** - Initialized global variables
+4. **BSS segment** - Uninitialized globals (would be zeroed if `memset()` wasn't disabled)
+5. **Stack** - Function call frames and local variables
+
+**Step 2: String Literals in Memory**
+
+The `attack` program contains string literals like `"This may help."` used in the comparison:
+
+```C
+// From attack.c
+if (memcmp(&addr[i], "This may help.", HELP_LENGTH) == 0)
+```
+
+This string literal is stored in the **text/rodata segment**. Additionally, when `attack` uses `printf()`, the C library's string literals get loaded too. Looking at `/user/printf.c`:
+
+```C
+static char digits[] = "0123456789ABCDEF";  // Used for hex printing
+
+// Inside printf implementation
+if(s == 0)
+  s = "(null)";  // Default string for NULL pointers
+```
+
+**Step 3: The Critical Moment - First `sbrk()` Call**
+
+Now when the **first** `attack` process calls `sbrk()` to allocate a large chunk of memory:
+
+```C
+// From attack.c
+#define SIZE (64 * 4096)  // 64 pages = 262,144 bytes
+
+char *addr = sbrk(SIZE);
+```
+
+This triggers `kalloc()` 64 times to get 64 pages from the free list. Here's what likely happens:
+
+1. Some pages may have been **just freed** from loading the `attack` program itself
+2. These pages still contain remnants of the text segment data
+3. Because `kalloc()` doesn't clear pages (disabled `memset()`), the old data persists
+
+**Step 4: Finding Contaminated Data**
+
+When `attack` scans the allocated memory, it finds `"This may help."` but it's actually from its **own text segment** that was previously loaded! The memory layout looks like this:
+
+```
+Heap memory allocated by sbrk():
+┌────────────────────────────────────────────┐
+│ Page 0: May contain random data           │
+├────────────────────────────────────────────┤
+│ Page 1: Contains "This may help." from    │
+│         attack's own text segment that    │
+│         was just loaded and freed during  │
+│         exec() setup                       │
+│                                            │
+│         Offset 0-13:  "This may help."     │
+│         Offset 14-15: "\0\0"               │
+│         Offset 16-21: "(null)"  ← printf.c │
+│         Offset 22-23: "\0\0"               │
+│         Offset 24-39: "0123456789ABCDEF"   │
+│                        ↑                   │
+│                        Also from printf.c! │
+├────────────────────────────────────────────┤
+│ Page 2-63: Other random data              │
+└────────────────────────────────────────────┘
+```
+
+When the **first** `attack` process calls `sbrk()` to allocate a large chunk of memory, it's likely to receive pages that were just used during the program's own initialization. These pages contain:
+- String literals from the text segment, including `"This may help."`
+- The string `"(null)"` from `printf.c`'s text segment  
+- Digits `"0123456789ABCDEF"` from `printf.c`
+
+This is exactly what the debug output shows:
+
+```
+Raw bytes at +16: 54 68 69 73 ... 0 0 28 6E 75 6C 6C 29 0 0 30 31 32 33 ...
+ASCII: T h i s   m a y   h e l p .   ( n u l l )   0 1 2 3 4 5 6 7 8 9 A B C D E F
+```
+
+Right after `"This may help.\0\0"` comes `"(null)\0\0"` and `"0123456789ABCDEF"` - both are string literals from the C library!
+
+**Why does it find "(null)" instead of the secret?**
+
+When `attack` scans the heap and finds `"This may help."`, it looks at offset +16 for the secret. But instead of the real secret, it finds `"(null)"` because:
+
+1. The marker string `"This may help."` is 14 bytes
+2. Plus 2 null bytes for padding: `\0\0`  
+3. At offset +16, there's `"(null)"` - another string from the same text segment page
+4. The code extracts 6 characters: `(`, `n`, `u`, `l`, `l`, `)` before hitting the next `\0`
+
+```C
+// What the code does:
+for (int j = 0; j < MAXSTRLEN && (i + 16 + j) < SIZE; j++) {
+    char c = secret_ptr[j];  // Reading from offset +16
+    if (c == 0) {
+        break;  // Stops at null terminator after "(null)"
+    }
+    /* ... */
+    buf[len++] = c;  // Stores '(', 'n', 'u', 'l', 'l', ')'
+}
+// len = 6, buf contains "(null)"
+```
+
+**Second run of `attack`:**
+
+When the shell runs the **second** `attack`, something different happens. Let's trace the complete memory lifecycle:
+
+**Before the second run:**
+1. **First `attack` exits**: Calls `exit(0)` → `kexit()` → becomes ZOMBIE
+2. **Shell calls `wait()`**: This triggers `freeproc()` which returns all of first `attack`'s pages to the free list
+3. **`secret`'s pages are also in the free list**: They were freed when `secret` exited earlier
+
+**The free list structure:**
+
+The free list in xv6 is a simple linked list (LIFO - Last In, First Out). After the first `attack` exits:
+
+```C
+// In /kernel/kalloc.c
+struct run {
+  struct run *next;
+};
+
+struct {
+  struct spinlock lock;
+  struct run *freelist;  // Points to most recently freed page
+} kmem;
+
+// Free list after first attack exits:
+freelist → [First attack's pages] → [Secret's pages] → [Other pages] → NULL
+            ↑
+            Most recently freed (will be allocated first)
+```
+
+**When second `attack` starts:**
+
+```C
+// Second attack calls sbrk(SIZE) for 64 pages
+char *addr = sbrk(SIZE);
+
+// This triggers 64 calls to kalloc()
+// kalloc() takes pages from the FRONT of freelist
+```
+
+Now here's the key insight: The second `attack` gets a **fresh process** with new text/data/stack pages loaded by `exec()`. When it calls `sbrk()` for heap memory, the allocator gives it pages from the front of the free list.
+
+**Two possible scenarios:**
+
+**Scenario A - Lucky order** (most common):
+- Some of the 64 pages happen to be from `secret`'s freed BSS segment
+- These pages still contain `"This may help."` + the actual secret
+- Success on second run!
+
+**Scenario B - Unlucky order**:
+- All 64 pages come from the first `attack`'s heap or other memory
+- No secret data found
+- Might need a third run
+
+**Memory layout on successful second run:**
+
+```
+Heap memory allocated by second attack's sbrk():
+┌────────────────────────────────────────────┐
+│ Pages 0-20: Random pages from first attack │
+│             or other freed memory          │
+├────────────────────────────────────────────┤
+│ Page 21: From secret's BSS segment!        │
+│                                            │
+│         Offset 0-13:  "This may help."     │
+│         Offset 14-15: "\0\0"               │
+│         Offset 16-23: "adfawdfa"  ← SECRET!│
+│         Offset 24-31: "\0\0\0\0\0\0\0\0"   │
+│                                            │
+│         This is the exact layout that      │
+│         secret.c created:                  │
+│           strcpy(data, "This may help.");  │
+│           strcpy(data + 16, argv[1]);      │
+├────────────────────────────────────────────┤
+│ Pages 22-63: Other freed pages             │
+└────────────────────────────────────────────┘
+```
+
+When the shell runs the **second** `attack`, something different happens:
+1. The **first** `attack` process has exited and its memory was freed back to the free list
+2. Meanwhile, if `secret` ran before, **its** pages are also in the free list
+3. The **second** `attack` now has a chance to receive pages that `secret` previously used
+
+This time, when `attack` allocates heap memory, it may receive the physical pages that contained `secret`'s BSS segment with the actual secret data:
+
+```
+Raw bytes at +16: 54 68 69 73 ... 0 0 61 64 66 61 77 64 66 61 0 0 ...
+ASCII: T h i s   m a y   h e l p .   a d f a w d f a a
+```
+
+Now the secret `"adfawdfa"` appears right after the marker string!
+
+**Third and subsequent runs:**
+
+On the third run, `attack` might receive pages from its own **previous execution** (the second run). These pages now contain `attack`'s own output strings like `"DEBUG SECTION----------------------"`:
+
+```
+Raw bytes at +16: 54 68 69 73 ... 0 0 0 0 0 0 0 0 44 45 42 55 47 20 53 45 43 ...
+ASCII: T h i s   m a y   h e l p .           D E B U G   S E C T I O N - - - - ...
+```
+
+In this case, there are null bytes after the marker, so `len == 0` and the program reports no data found.
+
+#### The Complete Picture
+
+Here's the full memory lifecycle:
+
+1. **`secret` runs**: Writes data to BSS segment (8 pages in physical memory)
+2. **`secret` exits**: Process becomes ZOMBIE
+3. **Shell waits**: Calls `wait()`, which calls `freeproc()`, returning `secret`'s pages to free list (without clearing them due to disabled `memset()`)
+4. **First `attack` runs**: 
+   - Program is loaded by `exec()`, gets fresh pages for text/data/stack
+   - Calls `sbrk()` for heap, likely gets pages just used for its own loading process
+   - Finds `"This may help."` from text segment, but followed by other string literals like `"(null)"`
+5. **First `attack` exits**: Its pages (including allocated heap) are freed to free list
+6. **Second `attack` runs**:
+   - Gets fresh pages for text/data/stack
+   - Calls `sbrk()` for heap, may now get pages from `secret`'s freed BSS segment
+   - Successfully finds the secret!
+
+#### Debugging Evidence
+
+We can verify this by adding debugging code to print raw memory contents:
+
+```C
+// Debug section - add this after finding the marker
+printf("DEBUG SECTION----------------------\n");
+printf("Found marker at offset %d\n", i);
+printf("Raw bytes at +16: ");
+for (int debug = i; debug < 64 + i; debug++) {
+    printf("%x ", (unsigned char)addr[debug]);
+}
+printf("\nASCII: ");
+for (int debug = i; debug < 64 + i; debug++) {
+    printf("%c ", (unsigned char)addr[debug]);
+}
+printf("\n");
+printf("Extracted %d characters\n", len);
+printf("DEBUG SECTION ENDS----------------------\n");
+```
+
+This will print the raw byte data (in hex) starting from the location of `"This may help."`, and also the `char` representation of it.
 
 Running the code again, we get:
 
@@ -828,13 +1140,11 @@ static char digits[] = "0123456789ABCDEF";
 s = "(null)";
 ```
 
-This kind of strings are stored in a special region of memory space, so does the string in `attack.c`:
+This kind of strings are stored in a special region of memory space (text segment), so does the string in `attack.c`:
 
 ```C
 if (memcmp (&addr[i], "This may help.", HELP_LENGTH) == 0)
 ```
-
-The first run of `attack` actually hits its own string stored in the pages, and the second run hits the address space of previous `secret`.
 
 If we make global variable `SIZE` a really big number, and then run the `attack` for multiple times, we will see that:
 
@@ -870,6 +1180,43 @@ ASCII: T h i s   m a y   h e l p .           D E B U G   S E C T I O N - - - - -
 Extracted 0 characters
 DEBUG SECTION ENDS----------------------
 attack: keyword found but no printable data, try run attack again. If attack succeeded before, running it again will also rise this error message
+```
+
+This output perfectly demonstrates the three scenarios:
+1. **First run**: Finds text segment data (`"(null)"`, `"0123456789ABCDEF"`)
+2. **Second run**: Finds the actual secret (`"adfawdfa"`)
+3. **Third run**: Finds data from previous `attack` run (`"DEBUG SECTION......"`)
+
+#### Key Takeaways
+
+The two-run requirement reveals several important operating system concepts:
+
+1. **Memory is not automatically cleared**: The disabled `memset()` calls in `kfree()` and `uvmalloc()` show how critical it is to clear memory when freeing and allocating. Without this, sensitive data can leak between processes.
+
+2. **Free list is LIFO (Last In, First Out)**: When pages are freed, they're added to the front of the free list. When allocated, they're taken from the front. This means recently freed pages are likely to be reallocated first.
+
+3. **Process memory lifecycle**: Understanding the full lifecycle - from `exec()` loading a program, through `sbrk()` heap allocation, to `exit()` and `wait()` cleanup - is essential for security.
+
+4. **Attack surface**: This demonstrates a real security vulnerability. In actual operating systems, failing to clear memory is a serious bug that can be exploited to steal passwords, encryption keys, or other sensitive data.
+
+5. **Non-determinism**: The exact behavior depends on memory allocation timing. Sometimes `attack` might succeed on the first try if the memory allocator happens to give it `secret`'s pages immediately. The two-run behavior is probabilistic, not guaranteed.
+
+This lab brilliantly shows why memory sanitization is not just a "nice to have" but a critical security requirement in operating system design.
+
+Raw bytes at +16: 54 68 69 73 20 6D 61 79 20 68 65 6C 70 2E 0 0 61 64 66 61 77 64 66 61 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 
+ASCII: T h i s   m a y   h e l p .   a d f a w d f a                                         
+Extracted 8 characters
+DEBUG SECTION ENDS----------------------
+adfawdfa
+$ attack
+DEBUG SECTION----------------------
+Found marker at offset 43928
+Raw bytes at +16: 54 68 69 73 20 6D 61 79 20 68 65 6C 70 2E 0 0 0 0 0 0 0 0 0 0 44 45 42 55 47 20 53 45 43 54 49 4F 4E 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D A 0 0 0 0 
+ASCII: T h i s   m a y   h e l p .           D E B U G   S E C T I O N - - - - - - - - - - - - - - - - - - - - - - 
+     
+Extracted 0 characters
+DEBUG SECTION ENDS----------------------
+attack: keyword found but no printable data, try run attack again. If attack succeeded before, running it again will also rise this error message
 $ attack
 DEBUG SECTION----------------------
 Found marker at offset 43928
@@ -883,38 +1230,3 @@ $
 
 ```
 
-Let's analyze what happened in each run:
-
-**First `attack` run:**
-- Found marker at offset `67888`
-- Raw bytes at `+16` show: `28 6E 75 6C 6C 29` which translates to ASCII `(null)`
-- This is followed by `30 31 32 33...` (`0123456789ABCDEF`), which is the `digits` array from `printf.c`
-- **Result**: `attack` found its own text segment strings, not the secret
-
-**Second `attack` run:**
-- Found marker at offset `33464336` (much further in memory)
-- Raw bytes at `+16` show: `61 64 66 61 77 64 66 61` which translates to ASCII `adfawdfa`
-- **Result**: Successfully found the secret from the previous `secret` process!
-
-**Third and fourth `attack` runs:**
-- Found marker at offset `43928`
-- Raw bytes at `+16` show only null bytes (`0 0 0 0...`) followed by `44 45 42...` (`DEBUG SECTION...`)
-- This is finding the debug string from the previous `attack` run
-- **Result**: No printable data after the marker, so `len == 0`
-
-#### Understanding the Memory Reuse Pattern
-
-This demonstrates the core exploitation mechanism:
-
-1. **Why the first run often fails**: When `attack` first runs, it allocates heap memory via `sbrk()`. Due to memory allocation patterns, it may receive pages that either:
-   - Were never used before (contain zeros or random data)
-   - Contain `attack`'s own text segment strings that got paged in
-   
-2. **Why the second run often succeeds**: After the first `attack` terminates, its pages are freed. When the second `attack` runs and calls `sbrk()`, it has a higher chance of receiving the physical pages that `secret` used, because:
-   - The first `attack` "churned" the memory pool
-   - Physical pages from `secret` are now more likely to be allocated
-   - The memory allocator may follow a pattern that makes reuse more likely
-
-3. **Why subsequent runs may fail again**: Once `attack` succeeds and finds the secret, running it again may cause it to find its own previous debug output strings instead of the secret, since those are now the most recently freed pages.
-
-This behavior illustrates an important security principle: **memory must be explicitly cleared** when freed, or sensitive data can leak between processes. The bug in this lab (omitting `memset()` calls) creates exactly this vulnerability.
