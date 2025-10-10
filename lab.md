@@ -673,7 +673,11 @@ $ objdump -h user/_secret | grep -E "\.text|\.rodata|\.data|\.bss"
   4 .bss       00008020 0000000000001000 BSS
 ```
 
-The BSS segment is `0x8020` (32,800) bytes - exactly 8 pages, matching our `DATASIZE`.
+The BSS segment is `0x8020` bytes. Let's calculate:
+- `0x8020` in decimal = 32,800 bytes
+- However, `DATASIZE = 8 * 4096 = 32,768 bytes`
+
+The 32-byte difference (`32,800 - 32,768 = 32`) comes from other global/static uninitialized variables in the program beyond just the `data` array. The BSS segment contains ALL uninitialized globals, not just our `data` array. The important point is that the `data` array itself occupies exactly 8 pages (32,768 bytes).
 
 **2. What happens when `secret` exits:**
 
@@ -920,6 +924,98 @@ This triggers `kalloc()` 64 times to get 64 pages from the free list. Here's wha
 1. Some pages may have been **just freed** from loading the `attack` program itself
 2. These pages still contain remnants of the text segment data
 3. Because `kalloc()` doesn't clear pages (disabled `memset()`), the old data persists
+
+**Why are pages freed during program loading?**
+
+This seems counterintuitive - why would `exec()` free pages when loading a new program? The answer lies in a critical line at the end of `kexec()` in `/kernel/exec.c`:
+
+```C
+int kexec(char *path, char **argv)
+{
+  /* ... */
+  pagetable_t pagetable = 0, oldpagetable;
+  struct proc *p = myproc();
+  
+  /* ... Create NEW page table and load program into it ... */
+  
+  // Allocate pages for text, data, bss segments
+  for(i=0, off=elf.phoff; i<elf.phnum; i++, off+=sizeof(ph)){
+    /* ... */
+    if((sz1 = uvmalloc(pagetable, sz, ph.vaddr + ph.memsz, flags2perm(ph.flags))) == 0)
+      goto bad;
+    sz = sz1;
+    if(loadseg(pagetable, ph.vaddr, ip, ph.off, ph.filesz) < 0)
+      goto bad;
+  }
+  
+  /* ... Allocate stack pages ... */
+  
+  // HERE IS THE KEY: Commit to the new image
+  oldpagetable = p->pagetable;  // Save the OLD page table
+  p->pagetable = pagetable;     // Switch to NEW page table
+  p->sz = sz;
+  p->trapframe->epc = elf.entry;
+  p->trapframe->sp = sp;
+  
+  // FREE THE OLD PAGE TABLE AND ALL ITS PAGES!
+  proc_freepagetable(oldpagetable, oldsz);  // ← THIS FREES PAGES!
+  
+  return argc;
+}
+```
+
+**What happens in detail:**
+
+When the shell runs `attack` the first time:
+
+1. **Shell is already running** with its own page table containing:
+   - Shell's text segment (including string literals)
+   - Shell's data/bss
+   - Shell's stack and heap
+
+2. **Shell calls `fork()`** to create a child process:
+   - Child gets a **copy** of shell's page table
+   - Both shell and child now have identical memory
+
+3. **Child calls `exec("attack")`**:
+   - `exec()` creates a **NEW** page table (`pagetable`)
+   - Allocates NEW pages for `attack`'s text/rodata/data/bss/stack
+   - Loads `attack` binary into these NEW pages
+   - **CRITICAL STEP**: Calls `proc_freepagetable(oldpagetable, oldsz)`
+   
+4. **`proc_freepagetable()` frees ALL the old pages** from `/kernel/proc.c`:
+
+```C
+void proc_freepagetable(pagetable_t pagetable, uint64 sz)
+{
+  uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+  uvmunmap(pagetable, TRAPFRAME, 1, 0);
+  uvmfree(pagetable, sz);  // This frees all user pages
+}
+```
+
+This calls `uvmfree()` which eventually calls `kfree()` for each page, returning them to the free list WITHOUT clearing them (because `memset()` is disabled).
+
+5. **Immediately after**, when `attack`'s `main()` runs and calls `sbrk(SIZE)`:
+   - The free list now contains pages that were **just freed** from the old shell copy
+   - These pages may contain shell's string literals or other data
+   - But MORE IMPORTANTLY, they may contain data from the **loading process itself**
+
+**A surprising twist - where does "(null)" really come from?**
+
+When `attack` is loaded, the `loadseg()` function reads the binary from disk into memory. During this process, temporary buffers and intermediate data structures might be used. Additionally, when the **previous process** (the shell's child before exec replaced it) is freed, its pages go into the free list.
+
+However, the most likely source is even simpler: The `attack` program's **own text segment** contains these string literals! When `uvmalloc()` is called during `exec()` to allocate pages for loading the program:
+
+```C
+// During exec, allocating pages for attack's segments
+if((sz1 = uvmalloc(pagetable, sz, ph.vaddr + ph.memsz, flags2perm(ph.flags))) == 0)
+  goto bad;
+```
+
+These pages come from the free list. Some of these pages might have been used by previous processes and still contain string literal data. When the program's text segment is then loaded via `loadseg()`, it overwrites MOST of the page, but not necessarily ALL of it. Any unused portions of these pages still contain old data.
+
+Then, when `sbrk()` is called for heap allocation, it gets MORE pages from the free list - and these might be pages that were allocated but partially unused during the loading phase.
 
 **Step 4: Finding Contaminated Data**
 
