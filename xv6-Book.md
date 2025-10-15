@@ -1153,11 +1153,23 @@ The flag includes information about permissions (such as readable, writable, exe
 
 `satp` (Supervisor Address Translation and Protection) register is a special CPU register in RISC-V processors. It controls virtual memory by holding the physical address of the root page table for the current address space, along with mode and address space identifier bits. When the CPU accesses memory, it uses the `satp` register to find the page tables needed to translate virtual addresses into physical addresses.
 
+### Virtual Memory Translation
+
+The overview of the translating process from virtual memory to physical memory is shown as the figure below:
+
+![WIKIC3vaTranslation](https://github.com/user-attachments/assets/f05fa425-b2f1-4885-a49f-b3af08cdff31)
+
+### Translation Lookaside Buffer (TLB)
+
+The Translation Lookaside Buffer (TLB) is a small, fast cache in the CPU that stores recent translations from virtual addresses to physical addresses. When a program accesses memory, the CPU first checks the TLB for the address translation. If the translation is found (a "TLB hit"), memory access is fast. If not (a "TLB miss"), the CPU must look up the translation in the page table, which is slower. The TLB helps speed up virtual memory address translation by avoiding frequent page table lookups.
+
 ## Explanation of `vm.c`
 
 `vm.c` contains functions that implement virtual memory routines, including kernel page table creation, user page table management, mapping/unmapping pages, copying between user/kernel, lazy allocation (vmfault), and freeing page tables. It assumes Sv39 3‑level RISC‑V page tables (levels 2,1,0 with 9-bit indices each).
 
 We will look into the code step by step.
+
+### Global Variables and Macros
 
 ```C
 /*
@@ -1226,9 +1238,60 @@ The lower `12` bits of a physical address represent the offset within a page. Th
 The `PTE2PA` macro performs the reverse operation, returning the start address of the specific page table.
 
 
-PTE_V, PTE_R, PTE_W, PTE_X, PTE_U: PTE flags (valid, read, write, execute, user).
-PGROUNDUP/PGROUNDDOWN: round addresses to page boundaries.
-MAKE_SATP / w_satp / sfence_vma: set satp register and flush TLBs.
+- `PTE_V`, `PTE_R`, `PTE_W`, `PTE_X`, `PTE_U`: PTE flags (valid, read, write, execute, user).
+
+```C
+#define PTE_V (1L << 0) // valid
+#define PTE_R (1L << 1)
+#define PTE_W (1L << 2)
+#define PTE_X (1L << 3)
+#define PTE_U (1L << 4) // user can access
+```
+
+These flags are stored in the latter 10 bits of a page table entry (44-bits physical page number + 10-bits flags).
+
+- `PGROUNDUP` and `PGROUNDDOWN`: round addresses to page boundaries.
+
+```C
+#define PGROUNDUP(sz)  (((sz)+PGSIZE-1) & ~(PGSIZE-1))
+#define PGROUNDDOWN(a) (((a)) & ~(PGSIZE-1))
+```
+
+For `PGROUNDDOWN(a)`, its purpose is to rounds address `a` down to the nearest lower page boundary. To do that, we clears the lower 12 bits (if `PGSIZE` is `4096 = 2¹²`), so any address within a page maps to the start of that page.
+
+For example, if `a = 0x80123456`, then `PGROUNDDOWN(a) = 0x80123000`.
+
+To `PGROUNDUP(sz)`, it means to rounds size or address `sz` up to the next page boundary (if not already aligned). To do this, we adds `PGSIZE-1` to ensure any offset within a page pushes it to the next page, then clears the lower bits as above.
+
+For example, if `sz = 0x80123456`, then `PGROUNDUP(sz) = 0x80124000`.
+
+> **Why Adding `PGSIZE-1` instead of `PGSIZE`?**
+> 
+> If `sz` is already page-aligned (e.g., `0x1000`), this will round it up to the next page (`0x2000`), which is not what we want. We want it to stay at `0x1000`.
+> 
+> Adding `PGSIZE-1` ensures that already-aligned addresses stay the same, and unaligned addresses round up to the next page. Adding `PGSIZE` would always round up, even if already aligned, which is not desired.
+
+
+- `MAKE_SATP` / `w_satp` / `sfence_vma`: set `satp` register and flush TLBs.
+
+When switching page tables (e.g., enabling paging or switching processes), the CPU must be told which page table to use (`satp`), and the TLB must be flushed to avoid using stale address translations. This ensures that all memory accesses use the new page table mappings.
+
+### Kernel Page Table Setup
+
+During boot, the system will call `kvminit()`, which will then call `kvmmake()`.
+
+```C
+// Initialize the kernel_pagetable, shared by all CPUs.
+void
+kvminit (void)
+{
+  kernel_pagetable = kvmmake ();
+}
+```
+
+`kvmmake()` sets up the kernel's virtual memory by mapping all necessary hardware devices, kernel code/data, the trampoline, and per-process kernel stacks into the kernel's address space, returning the root page table pointer, which is then stored into `kernel_pagetable` we mentioned above.
+
+`kernel_pagetable` is shared by all CPUs.
 
 ```C
 // Make a direct-map page table for the kernel.
@@ -1239,30 +1302,50 @@ kvmmake(void)
 
   kpgtbl = (pagetable_t) kalloc();
   memset(kpgtbl, 0, PGSIZE);
+```
 
+This part allocates one page of memory for the root page table (`kpgtbl`) and zeroes it out.
+
+```C
   // uart registers
   kvmmap(kpgtbl, UART0, UART0, PGSIZE, PTE_R | PTE_W);
 
   // virtio mmio disk interface
   kvmmap(kpgtbl, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+```
 
-#ifdef LAB_NET
-  // PCI-E ECAM (configuration space), for pci.c
-  kvmmap(kpgtbl, 0x30000000L, 0x30000000L, 0x10000000, PTE_R | PTE_W);
+This part maps device memory (`UART` and virtio disk) into the kernel's address space with read/write permissions.
 
-  // pci.c maps the e1000's registers here.
-  kvmmap(kpgtbl, 0x40000000L, 0x40000000L, 0x20000, PTE_R | PTE_W);
-#endif  
+> ```C
+> #ifdef LAB_NET
+>   // PCI-E ECAM (configuration space), for pci.c
+>   kvmmap(kpgtbl, 0x30000000L, 0x30000000L, 0x10000000, PTE_R | PTE_W);
+> 
+>   // pci.c maps the e1000's registers here.
+>   kvmmap(kpgtbl, 0x40000000L, 0x40000000L, 0x20000, PTE_R | PTE_W);
+> #endif  
+> ```
+> 
+> (Optional, for networking lab) Maps PCIe configuration and network device registers.
 
+```C
   // PLIC
   kvmmap(kpgtbl, PLIC, PLIC, 0x4000000, PTE_R | PTE_W);
+```
 
+Maps the Platform-Level Interrupt Controller (PLIC) registers.
+
+```C
   // map kernel text executable and read-only.
   kvmmap(kpgtbl, KERNBASE, KERNBASE, (uint64)etext-KERNBASE, PTE_R | PTE_X);
 
   // map kernel data and the physical RAM we'll make use of.
   kvmmap(kpgtbl, (uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
+```
 
+This maps the kernel code (text) as read/execute only, and maps the kernel data and usable RAM as read/write.
+
+```C
   // map the trampoline for trap entry/exit to
   // the highest virtual address in the kernel.
   kvmmap(kpgtbl, TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
@@ -1272,7 +1355,185 @@ kvmmake(void)
   
   return kpgtbl;
 }
+
 ```
+This maps the trampoline code (used for trap entry/exit) at a fixed high address. It allocates and maps a kernel stack for each process.
+
+Returns the initialized kernel page table.
+
+Let's take a look into `kvmmap()` and its relavent functions.
+
+When called into `kvmmap()`, it will then call `mappages()` to do the hard work.
+
+```C
+// add a mapping to the kernel page table.
+// only used when booting.
+// does not flush TLB or enable paging.
+void
+kvmmap (pagetable_t kpgtbl, uint64 va, uint64 pa, uint64 sz, int perm)
+{
+  if (mappages (kpgtbl, va, sz, pa, perm) != 0)
+    panic ("kvmmap");
+}
+```
+
+We need to understand `walk()` before digging into `mappages()`:
+
+```C
+// Return the address of the PTE in page table pagetable
+// that corresponds to virtual address va.  If alloc!=0,
+// create any required page-table pages.
+//
+// The risc-v Sv39 scheme has three levels of page-table
+// pages. A page-table page contains 512 64-bit PTEs.
+// A 64-bit virtual address is split into five fields:
+//   39..63 -- must be zero.
+//   30..38 -- 9 bits of level-2 index.
+//   21..29 -- 9 bits of level-1 index.
+//   12..20 -- 9 bits of level-0 index.
+//    0..11 -- 12 bits of byte offset within the page.
+pte_t *
+walk (pagetable_t pagetable, uint64 va, int alloc)
+{
+  if (va >= MAXVA)
+    panic ("walk");
+
+  for (int level = 2; level > 0; level--)
+    {
+      pte_t *pte = &pagetable[PX (level, va)];
+      if (*pte & PTE_V)
+        {
+          pagetable = (pagetable_t)PTE2PA (*pte);
+#ifdef LAB_PGTBL
+          if (PTE_LEAF (*pte))
+            {
+              return pte;
+            }
+#endif
+        }
+      else
+        {
+          if (!alloc || (pagetable = (pde_t *)kalloc ()) == 0)
+            return 0;
+          memset (pagetable, 0, PGSIZE);
+          *pte = PA2PTE (pagetable) | PTE_V;
+        }
+    }
+  return &pagetable[PX (0, va)];
+}
+
+// Look up a virtual address, return the physical address,
+// or 0 if not mapped.
+// Can only be used to look up user pages.
+uint64
+walkaddr (pagetable_t pagetable, uint64 va)
+{
+  pte_t *pte;
+  uint64 pa;
+
+  if (va >= MAXVA)
+    return 0;
+
+  pte = walk (pagetable, va, 0);
+  if (pte == 0)
+    return 0;
+  if ((*pte & PTE_V) == 0)
+    return 0;
+  if ((*pte & PTE_U) == 0)
+    return 0;
+  pa = PTE2PA (*pte);
+  return pa;
+}
+```
+
+```C
+// Create PTEs for virtual addresses starting at va that refer to
+// physical addresses starting at pa.
+// va and size MUST be page-aligned.
+// Returns 0 on success, -1 if walk() couldn't
+// allocate a needed page-table page.
+int
+mappages (pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
+{
+  uint64 a, last;
+  pte_t *pte;
+
+  if ((va % PGSIZE) != 0)
+    panic ("mappages: va not aligned");
+
+  if ((size % PGSIZE) != 0)
+    panic ("mappages: size not aligned");
+
+  if (size == 0)
+    panic ("mappages: size");
+
+  a = va;
+  last = va + size - PGSIZE;
+  for (;;)
+    {
+      if ((pte = walk (pagetable, a, 1)) == 0)
+        return -1;
+      if (*pte & PTE_V)
+        panic ("mappages: remap");
+      *pte = PA2PTE (pa) | perm | PTE_V;
+      if (a == last)
+        break;
+      a += PGSIZE;
+      pa += PGSIZE;
+    }
+  return 0;
+}
+```
+
+### Switch Every CPU's Page Table to the New One
+
+```C
+// Switch the current CPU's h/w page table register to
+// the kernel's page table, and enable paging.
+void
+kvminithart ()
+{
+  // wait for any previous writes to the page table memory to finish.
+  sfence_vma ();
+  w_satp (MAKE_SATP (kernel_pagetable));
+  // flush stale entries from the TLB.
+  sfence_vma ();
+}
+
+/* Code below is from /kernel/riscv.h */
+
+// use riscv's sv39 page table scheme.
+#define SATP_SV39 (8L << 60)
+
+#define MAKE_SATP(pagetable) (SATP_SV39 | (((uint64)pagetable) >> 12))
+
+// flush the TLB.
+static inline void
+sfence_vma()
+{
+  // the zero, zero means flush all TLB entries.
+  asm volatile("sfence.vma zero, zero");
+}
+
+// supervisor address translation and protection;
+// holds the address of the page table.
+static inline void 
+w_satp(uint64 x)
+{
+  asm volatile("csrw satp, %0" : : "r" (x));
+}
+```
+
+- `kvminithart()` is called on each CPU (hart) to switch to the kernel's page table and enable paging (virtual memory).
+
+
+- `sfence_vma()` is a RISC-V instruction that flushes the TLB (Translation Lookaside Buffer), ensuring that any changes to the page tables are visible to the hardware.
+
+- `w_satp()` writes a value to the `satp` register, which tells the CPU which page table to use for address translation.
+
+- `MAKE_SATP(kernel_pagetable)` constructs the correct value for the `satp` register, encoding the paging mode (Sv39) and the physical address of the root page table. It combines the mode and the physical address of the page table root (shifted right by 12, since the lower 12 bits are always zero for page-aligned addresses).
+
+
 
 
 <a name='chapter4'/>
