@@ -1105,6 +1105,175 @@ Don't forget to add this to `Makefile` to include it in the compilation.
 ![WIKIC2systemcallProcedureResult](https://github.com/user-attachments/assets/ab2b36a9-6aa2-4040-aa3e-96c5f97ae163)
 
 
+# Chapter 3: Page Tables
+
+## Fundamental Concept
+
+The following image explains the relations between all fundamental ideas.
+
+![WIKIC3physicalMemory](https://github.com/user-attachments/assets/97244354-58b4-4987-9463-cc691a36f179)
+
+### Physical Memory (RAM)
+
+The physical memory is the actual place where data are stored in computer. Each **byte** in the memory has an address.
+
+### Page
+
+A page is a fixed-size block of contiguous physical memory. The size is defined by the hardware architecture; on RISC-V, which xv6 uses, the standard page size is `4,096 bytes` (4 KiB).
+
+xv6 works with a 56-bit physical address space, where an address is composed of a 44-bit physical page number (PPN) and a 12-bit offset. The PPN identifies a specific page, and the offset points to an exact byte within that page. Note that `2^12 = 4096`, matching the page size.
+
+### Virtual Memory
+
+Virtual memory is a technique that allows programs to use memory addresses independently of the actual physical memory in the computer. Each program sees its own private address space, which the operating system and hardware map to the real physical RAM.
+
+The Memory Management Unit (MMU) is a hardware component in the CPU that translates these virtual addresses used by programs into physical addresses in RAM. When a program accesses memory, the MMU uses page tables to look up the corresponding physical address, enabling features like isolation, protection, and efficient use of memory.
+
+> **SV39**
+> 
+> Sv39 is a virtual memory address translation scheme defined by the RISC-V architecture for 64-bit systems. The “Sv” stands for “Supervisor Virtual,” and “39” refers to the number of bits in the virtual address supported by this scheme.
+> - Virtual Address Width: 39 bits (out of 64; upper bits must be sign-extended).
+> - Physical Address Width: Typically up to 56 bits, but actual hardware implementations may support less.
+> - Page Size: 4 KiB (4096 bytes).
+> - Three-Level Page Table: Translation is performed using a three-level page table hierarchy (root, middle, leaf), supporting efficient mapping and large address spaces.
+
+### Page Table
+
+Page table stores the mapping between virtual addresses (used by programs) and physical addresses (locations in RAM). Each mapping is called an **entry**. The amount of entries in one page table is determined by the operating system design.
+
+Each entry in the page table consists of two parts:
+1. Physical Page Number (PPN)
+2. Flags
+
+The physical page number will points to a page in the physical memory.
+
+The flag includes information about permissions (such as readable, writable, executable) and whether the page is present in memory.
+
+### `satp`
+
+`satp` (Supervisor Address Translation and Protection) register is a special CPU register in RISC-V processors. It controls virtual memory by holding the physical address of the root page table for the current address space, along with mode and address space identifier bits. When the CPU accesses memory, it uses the `satp` register to find the page tables needed to translate virtual addresses into physical addresses.
+
+## Explanation of `vm.c`
+
+`vm.c` contains functions that implement virtual memory routines, including kernel page table creation, user page table management, mapping/unmapping pages, copying between user/kernel, lazy allocation (vmfault), and freeing page tables. It assumes Sv39 3‑level RISC‑V page tables (levels 2,1,0 with 9-bit indices each).
+
+We will look into the code step by step.
+
+```C
+/*
+ * the kernel's page table.
+ */
+pagetable_t kernel_pagetable;
+
+extern char etext[];  // kernel.ld sets this to end of kernel code.
+
+extern char trampoline[]; // trampoline.S
+```
+
+- `pagetable_t kernel_pagetable`: This is a global variable that will hold the **root** of the kernel's page table. This page table is used by all processes when they are executing in kernel mode.
+- `extern char etext[]` and `extern char trampoline[]`: These are external declarations for the symbol `etext` and `trampoline`. Note that they are actually addresses. The symbol is not defined in C code but by the linker script (`kernel.ld`):
+
+```
+  .text : {
+    kernel/entry.o(_entry)
+    *(.text .text.*)
+    . = ALIGN(0x1000);
+    _trampoline = .;
+    *(trampsec)
+    . = ALIGN(0x1000);
+    ASSERT(. - _trampoline == 0x1000, "error: trampoline larger than one page");
+    PROVIDE(etext = .);
+  }
+```
+`_trampoline = .` sets the `trampoline` symbol to the current location counter (.), which is the address right after the main kernel code, aligned to a page boundary.
+
+`PROVIDE(etext = .)`; sets the `etext` symbol to the location counter's value after the trampoline code has been placed and aligned. This marks the end of all code sections.
+
+So, `trampoline` is the starting address of the trampoline code, and `etext` is the address immediately following all the code. They are not pointers in the C sense but labels that represent addresses.
+
+The following code contains these critical macros:
+
+- `PGSIZE`: page size (4096).
+
+```C
+#define PGSIZE 4096 // bytes per page
+```
+
+- `MAXVA`: highest valid user virtual address (`1L << (9 + 9 + 9 + 12 - 1)`).
+
+- `PX(level, va)`: extract 9‑bit index for that level.
+
+```C
+#define PGSHIFT 12  // bits of offset within a page
+
+// extract the three 9-bit page table indices from a virtual address.
+#define PXMASK          0x1FF // 9 bits
+#define PXSHIFT(level)  (PGSHIFT+(9*(level)))
+#define PX(level, va) ((((uint64) (va)) >> PXSHIFT(level)) & PXMASK)
+```
+
+- `PA2PTE(pa)`, `PTE2PA(pte)`: convert between physical address and PTE value.
+
+```C
+// shift a physical address to the right place for a PTE.
+#define PA2PTE(pa) ((((uint64)pa) >> 12) << 10)
+#define PTE2PA(pte) (((pte) >> 10) << 12)
+#define PTE_FLAGS(pte) ((pte) & 0x3FF)
+```
+
+The lower `12` bits of a physical address represent the offset within a page. The `>> 12` operation strips away the page offset and leaving only the PPN. In a Sv39 PTE, the PPN starts at bit 10, while the lower 10 bits are reserved for status flags. The subsequent `<< 10` operation shifts this PPN into the correct position within a 64-bit PTE.
+
+The `PTE2PA` macro performs the reverse operation, returning the start address of the specific page table.
+
+
+PTE_V, PTE_R, PTE_W, PTE_X, PTE_U: PTE flags (valid, read, write, execute, user).
+PGROUNDUP/PGROUNDDOWN: round addresses to page boundaries.
+MAKE_SATP / w_satp / sfence_vma: set satp register and flush TLBs.
+
+```C
+// Make a direct-map page table for the kernel.
+pagetable_t
+kvmmake(void)
+{
+  pagetable_t kpgtbl;
+
+  kpgtbl = (pagetable_t) kalloc();
+  memset(kpgtbl, 0, PGSIZE);
+
+  // uart registers
+  kvmmap(kpgtbl, UART0, UART0, PGSIZE, PTE_R | PTE_W);
+
+  // virtio mmio disk interface
+  kvmmap(kpgtbl, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+
+#ifdef LAB_NET
+  // PCI-E ECAM (configuration space), for pci.c
+  kvmmap(kpgtbl, 0x30000000L, 0x30000000L, 0x10000000, PTE_R | PTE_W);
+
+  // pci.c maps the e1000's registers here.
+  kvmmap(kpgtbl, 0x40000000L, 0x40000000L, 0x20000, PTE_R | PTE_W);
+#endif  
+
+  // PLIC
+  kvmmap(kpgtbl, PLIC, PLIC, 0x4000000, PTE_R | PTE_W);
+
+  // map kernel text executable and read-only.
+  kvmmap(kpgtbl, KERNBASE, KERNBASE, (uint64)etext-KERNBASE, PTE_R | PTE_X);
+
+  // map kernel data and the physical RAM we'll make use of.
+  kvmmap(kpgtbl, (uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
+
+  // map the trampoline for trap entry/exit to
+  // the highest virtual address in the kernel.
+  kvmmap(kpgtbl, TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
+
+  // allocate and map a kernel stack for each process.
+  proc_mapstacks(kpgtbl);
+  
+  return kpgtbl;
+}
+```
+
 
 <a name='chapter4'/>
 
