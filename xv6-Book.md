@@ -7,32 +7,28 @@ The document will try to explore and explain the original `xv6-OS` code in great
 
 
 # Table of Contents
-- [Chapter 1: Operating System Interfaces](#chapter1)
+- [Chapter 1: Operating System Interfaces](#chapter-1-operating-system-interfaces)
+  - [File System](#file-system)
 
-    -- [File System](#chapter1FileSystem)
+- [Chapter 2: Operating System Organization](#chapter-2-operating-system-organization)
+  - [Boot Sequence](#boot-sequence)
+  - [Systemcall Procedure](#systemcall-procedure)
 
-- [Chapter 2: Operating System Organization](#chapter2) 
+- [Chapter 3: Page Tables](#chapter-3-page-tables)
+  - [Fundamental Concept](#fundamental-concept)
+  - [Part of `vm.c` Explanation](#part-of-vmc-explanation)
 
-    -- [Boot Sequence](#chapter2BootSequence)
-
-    -- [Systemcall Procedure](#chapter2SystemcallProcedure)
-
-- [Chapter 4: Traps and System Calls](#chapter4)
-
-    -- [System Calls Arguments](#chapter4SystemCallsArguments)
+- [Chapter 4: Traps and System Calls](#chapter-4-traps-and-system-calls)
+  - [System Calls Arguments](#system-calls-arguments)
 
 - [Reference](#reference) 
+  - [RISC-V assembly](#risc-v-assembly)
+  - [Array of Function Pointers](#array-of-function-pointers)
 
-    -- [RISC-V assembly](#referenceRISCVAssembly)
-
-    -- [Array of Function Pointers](#referenceArrayOfFunctionPointers)
-
-
-<a name='chapter1'/>
 
 # Chapter 1: Operating System Interfaces
 
-<a name='chapter1FileSystem'/>
+## File System
 
 > **FILE SYSTEM**
 > 
@@ -41,8 +37,6 @@ The document will try to explore and explain the original `xv6-OS` code in great
 > Linus Torvalds
 > 
 > ![fujishirodai](https://github.com/user-attachments/assets/8c82c442-84b8-4275-9271-3a18222a48d3)
-
-## File System
 
 `xv6` uses a simple file system with the following components:
 
@@ -218,19 +212,16 @@ When a user program calls `fstat(fd, &st)`, the kernel performs these steps:
 
 In summary, the file descriptor is the key that connects a user's request to the kernel's internal representation of an open file.
 
-<a name='chapter2'/>
 
 # Chapter 2: Operating System Organization
 
-<a name='chapter2BootSequence'/>
+## Boot Sequence
 
 > **BOOT SEQUENCE**
 > 
 > Isn't it just amazing to see how the electrons become interactive?
 > 
 > ![40mPalbum](https://github.com/user-attachments/assets/052cf9ab-312a-48f7-8fb2-174c9f8fb9e5)
-
-## Boot Sequence
 
 ### ONE: Power on and Load Kernel into Memory
 
@@ -701,16 +692,13 @@ int main(void)
 
 Now the system has successfully booted, and the `shell` is running as the child process of the `init`, while commands that are inputted into the `shell` will start another child process of `shell` to run.
 
-
-<a name='chapter2SystemcallProcedure'/>
+## Systemcall Procedure
 
 > **SYSTEMCALL PRODEDURE**
 > 
 > See everyone as enemy. That's the moral of the kernel.
 > 
 > ![nekomiku](https://github.com/user-attachments/assets/6704ec4f-5eee-405e-b62b-a154f1a5f16d)
-
-## Systemcall Procedure
 
 When invoking a systemcall from userspace, the OS must switch from user space to kernel space, and then change the CPU mode from the user mode to supervisor (kernel) mode to execute some privilege instructions.
 
@@ -1163,7 +1151,7 @@ The overview of the translating process from virtual memory to physical memory i
 
 The Translation Lookaside Buffer (TLB) is a small, fast cache in the CPU that stores recent translations from virtual addresses to physical addresses. When a program accesses memory, the CPU first checks the TLB for the address translation. If the translation is found (a "TLB hit"), memory access is fast. If not (a "TLB miss"), the CPU must look up the translation in the page table, which is slower. The TLB helps speed up virtual memory address translation by avoiding frequent page table lookups.
 
-## Explanation of `vm.c`
+## Part of `vm.c` Explanation
 
 `vm.c` contains functions that implement virtual memory routines, including kernel page table creation, user page table management, mapping/unmapping pages, copying between user/kernel, lazy allocation (vmfault), and freeing page tables. It assumes Sv39 3‑level RISC‑V page tables (levels 2,1,0 with 9-bit indices each).
 
@@ -1197,6 +1185,7 @@ extern char trampoline[]; // trampoline.S
     PROVIDE(etext = .);
   }
 ```
+
 `_trampoline = .` sets the `trampoline` symbol to the current location counter (.), which is the address right after the main kernel code, aligned to a page boundary.
 
 `PROVIDE(etext = .)`; sets the `etext` symbol to the location counter's value after the trampoline code has been placed and aligned. This marks the end of all code sections.
@@ -1377,7 +1366,17 @@ kvmmap (pagetable_t kpgtbl, uint64 va, uint64 pa, uint64 sz, int perm)
 }
 ```
 
-We need to understand `walk()` before digging into `mappages()`:
+We need to understand `walk()` before digging into `mappages()`.
+
+`walk()` is for navigating page table entry at a given virtual address. In other words, `walk()` is to find the address of the final Page Table Entry (PTE) that maps the provided virtual address.
+
+It will take three arguments:
+
+- `pagetable`: The root of the page table to start the search from.
+
+- `va`: The virtual address to look up.
+
+- `alloc`: A flag. If `alloc` is not zero, the function will create any missing intermediate page-table pages. If it's zero, it will simply fail if a path doesn't exist.
 
 ```C
 // Return the address of the PTE in page table pagetable
@@ -1397,19 +1396,52 @@ walk (pagetable_t pagetable, uint64 va, int alloc)
 {
   if (va >= MAXVA)
     panic ("walk");
+```
 
+Validate that `va` is not greater than `MAXVA`.
+
+```C
   for (int level = 2; level > 0; level--)
     {
       pte_t *pte = &pagetable[PX (level, va)];
       if (*pte & PTE_V)
         {
           pagetable = (pagetable_t)PTE2PA (*pte);
+```
+
+Iterates from the top level (level 2) down to level 1. In each level, uses the `PX(level, va)` macro to extract the 9-bit page table index from the virtual address.
+
+Then, uses extracted index to navigate to the correct page table entry. Stores the address at `pte`. Note that `pte` is a pointer to the actual page table entry, and its value is the address of page table entry.
+
+If the valid flag in `*pte` is set, then update `pagetable` to the address of the next level page table. Macro `PTE2PA` is used for converting page table entry to physical address.
+
+```C
 #ifdef LAB_PGTBL
           if (PTE_LEAF (*pte))
             {
               return pte;
             }
 #endif
+```
+
+In this lab, during level 2 and level 1, if `*pte` is a leaf PTE, it will return its value (address) immediately. This is designed for special use.
+
+In the standard implementation, the code will search to the lowest page table (level 0) and return the address of the leaf PTE there.
+
+> **A Leaf PTE**
+> 
+> A leaf page table entry (PTE) is one that directly maps to a physical page rather than pointing to another page table. The macro `PTE_LEAF (*pte)` will check if `*pte` is a leaf pte.
+> 
+> ```C
+> #if defined(LAB_MMAP) || defined(LAB_PGTBL) || defined(LAB_COW)
+> #define PTE_LEAF(pte) (((pte) & PTE_R) | ((pte) & PTE_W) | ((pte) & PTE_X))
+> #endif
+> ```
+> 
+> This section will be compiled if `LAB_MMAP`, `LAB_PGTBL` or `LAB_COW` is set. And it will perform bitwise AND between `pte` and `PTE_R`, `PTE_W` and `PTE_X`. If any of these flags are set, it indicates that this entry is not just a pointer to another page table, we can operate on the address, i.e. a leaf PTE.
+
+
+```C
         }
       else
         {
@@ -1421,7 +1453,27 @@ walk (pagetable_t pagetable, uint64 va, int alloc)
     }
   return &pagetable[PX (0, va)];
 }
+```
 
+If the valid bit isn't set in the `*pte`, indicating that this PTE doesn't point to a valid page table, we should try to allocate a new page table for this PTE.
+
+The code will firstly check if flag `alloc` is set. If `alloc == 0`, the whole function will return `0` immediately, giving a failing signal. If `alloc == 1`, it will try to allocate a new page table by running `kalloc()`, which returns the starting address of the newly-allocated page table.
+
+> Note that the type of return address is casted into `pde_t*`, which is a pointer to page directory entry (PDE).
+> ```C
+> /* In /kernel/type.h */
+> typedef uint64 pde_t;
+> ```
+
+After successful allocation, the program use `memset (pagetable, 0, PGSIZE);` to clear the whole page table by setting all the value within the range to `0`.
+
+> Note that each PTE is `64` bits (`8` bytes), we have `512` entries in one page table, therefore we need to clear `4096` bytes of memory. This is exactly `PGSIZE`.
+
+Finally, after initializing the page table, the program configures and writes the new PTE value into current PTE by `*pte = PA2PTE (pagetable) | PTE_V;`.
+
+`walkaddr()` looks up a virtual address, returns the physical address or `0` if not mapped.
+
+```C
 // Look up a virtual address, return the physical address,
 // or 0 if not mapped.
 // Can only be used to look up user pages.
@@ -1446,6 +1498,14 @@ walkaddr (pagetable_t pagetable, uint64 va)
 }
 ```
 
+Now we can finally dig into `mappages()`. `mappages()` establishes a mapping between a range of virtual addresses and a corresponding range of physical addresses within a specific page table. It takes the following arguments:
+
+- The address of a root page table (level 2) for a process `pagetable`
+- The starting virtual address to be mapped `va`
+- The size of addresses to be mapped `size`
+- The starting physical address to be mapped `pa`
+- Permission flags `perm`
+
 ```C
 // Create PTEs for virtual addresses starting at va that refer to
 // physical addresses starting at pa.
@@ -1466,15 +1526,34 @@ mappages (pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
 
   if (size == 0)
     panic ("mappages: size");
+```
 
+It ensures that both the starting virtual address (`va`) and the total size of the mapping are page-aligned and valid.
+
+```C
   a = va;
   last = va + size - PGSIZE;
+```
+
+A loop counter `a` is initialized to the starting virtual address. `last = va + size - PGSIZE;` then calculates the address of the last page in the range. For example, if you map one page (`size = PGSIZE`) starting at `va`, `last` will be `va`.
+
+```C
   for (;;)
     {
       if ((pte = walk (pagetable, a, 1)) == 0)
         return -1;
+```
+
+The `walk` function is called to navigate the three-level page table and find the address of the Page Table Entry (PTE) for the current virtual address `a`. The `1` as the third argument tells `walk` to allocate any necessary intermediate page-table pages if they don't already exist. If allocation fails (e.g., out of memory), `walk` returns `0`, and `mappages` propagates this failure by returning `-1`.
+
+```C
       if (*pte & PTE_V)
         panic ("mappages: remap");
+```
+
+It checks the `PTE_V` (Valid) bit of the found PTE. If this bit is already set, it means this virtual page is already mapped to some physical page. `mappages` treats this as an error and panics, as it's designed to create new mappings, not overwrite existing ones.
+
+```C
       *pte = PA2PTE (pa) | perm | PTE_V;
       if (a == last)
         break;
@@ -1484,6 +1563,11 @@ mappages (pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
   return 0;
 }
 ```
+
+It constructs the final PTE value and writes it into the page table. The permission flags (like read, write, user-access) are combined using a bitwise OR. The Valid bit is set, officially marking this mapping as active for the MMU.
+
+The loop breaks if the last page has been mapped (`a == last`). Otherwise, both the virtual address (`a`) and the physical address (`pa`) are incremented by PGSIZE to move to the next page in their respective ranges.
+
 
 ### Switch Every CPU's Page Table to the New One
 
@@ -1534,13 +1618,9 @@ w_satp(uint64 x)
 - `MAKE_SATP(kernel_pagetable)` constructs the correct value for the `satp` register, encoding the paging mode (Sv39) and the physical address of the root page table. It combines the mode and the physical address of the page table root (shifted right by 12, since the lower 12 bits are always zero for page-aligned addresses).
 
 
-
-
-<a name='chapter4'/>
-
 # Chapter 4: Traps and System Calls
 
-<a name = 'chapter4SystemCallsArguments'/>
+## System Calls Arguments
 
 > **SYSTEM CALLS ARGUMENTS**
 > 
@@ -1548,7 +1628,6 @@ w_satp(uint64 x)
 > 
 > ![shiroiyuki](https://github.com/user-attachments/assets/acf10804-4155-46cc-9894-4f1ac3c4e08f)
 
-## System Calls Arguments
 
 System call arguments start out in the user registers, and are then moved to the trap frame by the kernel trap code. 
 
@@ -1804,20 +1883,15 @@ In xv6, the kernel’s page table is set up so that every physical address in RA
 This means that once copyinstr has the physical address (`pa0`), it can safely copy bytes from `(char *)(pa0 + offset)` to the kernel buffer `dst`. The kernel does not need to switch page tables or do anything special; it can just dereference the pointer and copy the data.
 
 
-
-<a name='reference'/>
-
 # Reference
 
-<a name='referenceRISCVAssembly'/>
+## RISC-V assembly
 
 > **RISC-V ASSEMBLY**
 > 
 > You need to down to the assembly if you are serious...
 > 
 > ![mikufromup](https://github.com/user-attachments/assets/23b9780f-37dc-4c0c-99a8-6f16c3a1ecae)
-
-## RISC-V assembly
 
 ### Basic Syntax
 RISC-V has a very regular and simple instruction format. Most instructions follow this pattern:
@@ -1857,15 +1931,13 @@ a0 Register:
 
 Therefore, `a0` now holds the value of `0x1000`.
 
-<a name='referenceArrayOfFunctionPointers'/>
+## Array of Function Pointers
 
 > **ARRAY OF FUNCTION POINTERS**
 > 
 > Wait, an array for pointers? And the pointer points to function?
 > 
 > ![teachingmiku](https://github.com/user-attachments/assets/99c46fe5-eb5b-407f-8b45-2d183b42474e)
-
-## Array of Function Pointers
 
 Suppose you have several functions that take an `int` and return an `int`:
 
