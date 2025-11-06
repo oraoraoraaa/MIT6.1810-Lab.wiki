@@ -19,6 +19,7 @@ The document will try to explore and explain the original `xv6-OS` code in great
 
   - [Fundamental Concept](#fundamental-concept)
   - [Part of `vm.c` Explanation](#part-of-vmc-explanation)
+  - [`kalloc.c` Explanation](#kallocc-explanation)
 
 - [Chapter 4: Traps and System Calls](#chapter-4-traps-and-system-calls)
 
@@ -1715,23 +1716,23 @@ kfree(void *pa)
 
 > **How the Free List Works?**
 > The free list is a singly linked list where each node represents a free memory page. Each node (`struct run`) contains a `next` pointer that links to the next free page. The `kmem.freelist` pointer always points to the head of the list.
-
-Suppose the free list initially contains two pages:
-
-```
-kmem.freelist -> Page1 -> Page2 -> NULL
-```
-
-When `kfree()` is called to free `Page3`:
-
-- `Page3->next` is set to `kmem.freelist` (i.e., `Page1`).
-- `kmem.freelist` is updated to point to `Page3`.
-
-The updated free list looks like this:
-
-```
-kmem.freelist -> Page3 -> Page1 -> Page2 -> NULL
-```
+>
+> Suppose the free list initially contains two pages:
+>
+> ```
+> kmem.freelist -> Page1 -> Page2 -> NULL
+> ```
+>
+> When `kfree()` is called to free `Page3`:
+>
+> - `Page3->next` is set to `kmem.freelist` (i.e., `Page1`).
+> - `kmem.freelist` is updated to point to `Page3`.
+>
+> The updated free list looks like this:
+>
+> ```
+> kmem.freelist -> Page3 -> Page1 -> Page2 -> NULL
+> ```
 
 4. `kalloc()`: Allocates a 4096-byte page of memory.
 
