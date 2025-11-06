@@ -4,38 +4,40 @@ This wiki page digs to deeper details of the [`xv6 book`](https://github.com/ora
 
 The document will try to explore and explain the original `xv6-OS` code in great detail, to fully understand the way `xv6-OS` is running.
 
-
-
 # Table of Contents
+
 - [Chapter 1: Operating System Interfaces](#chapter-1-operating-system-interfaces)
+
   - [File System](#file-system)
 
 - [Chapter 2: Operating System Organization](#chapter-2-operating-system-organization)
+
   - [Boot Sequence](#boot-sequence)
   - [Systemcall Procedure](#systemcall-procedure)
 
 - [Chapter 3: Page Tables](#chapter-3-page-tables)
+
   - [Fundamental Concept](#fundamental-concept)
   - [Part of `vm.c` Explanation](#part-of-vmc-explanation)
 
 - [Chapter 4: Traps and System Calls](#chapter-4-traps-and-system-calls)
+
   - [System Calls Arguments](#system-calls-arguments)
 
-- [Reference](#reference) 
+- [Reference](#reference)
   - [RISC-V assembly](#risc-v-assembly)
   - [Array of Function Pointers](#array-of-function-pointers)
-
 
 # Chapter 1: Operating System Interfaces
 
 ## File System
 
 > **FILE SYSTEM**
-> 
+>
 > "Bad programmers worry about the code. Good programmers worry about data structures and their relationships."
-> 
+>
 > Linus Torvalds
-> 
+>
 > ![fujishirodai](https://github.com/user-attachments/assets/8c82c442-84b8-4275-9271-3a18222a48d3)
 
 `xv6` uses a simple file system with the following components:
@@ -53,12 +55,12 @@ The structure in more details can be represented with the following graph:
 ![WIKIC1fileSystem](https://github.com/user-attachments/assets/6cd00003-69f5-4d47-979f-95092847585e)
 
 > The size of a block is defined in `/kernel/fs.h`
-> 
+>
 > ```C
 > // On-disk file system format.
 > // Both the kernel and user programs use this header file.
-> 
-> 
+>
+>
 > #define ROOTINO  1   // root i-number
 > #define BSIZE 1024  // block size
 > /* Existing code ... */
@@ -82,7 +84,7 @@ struct dirent {
 
 We can see that each `dirent` contains a unsigned short number `inum`, the number of inode, and the name of the file `name[DIRSIZ]`.
 
-This is the map between the file name and the inode number. 
+This is the map between the file name and the inode number.
 
 > It's possible that multiple file names point to one single inode, and this means that these different file names are underlying the same file.
 
@@ -112,11 +114,11 @@ struct inode {
 ```
 
 > On-Disk vs. In-Memory Inodes
-> 
+>
 > It's crucial to understand that there are two different "versions" of an inode:
-> 
+>
 > 1.  **On-Disk Inode (`struct dinode`)**: This is the version that is permanently stored on the hard disk or SSD. Its structure is defined in `/kernel/fs.h`. It contains only the essential, persistent metadata: file type, size, link count, and the addresses of its data blocks. It is compact and contains nothing that is only relevant while the system is running.
-> 
+>
 > ```C
 > // On-disk inode structure
 > struct dinode {
@@ -128,25 +130,26 @@ struct inode {
 >   uint addrs[NDIRECT+1];   // Data block addresses
 > };
 > ```
-> 
+>
 > 2.  **In-Memory Inode (`struct inode`)**: This is the version the kernel works with in RAM. As you can see from the struct definition above, it contains a full copy of the on-disk inode's fields (`type`, `nlink`, `size`, etc.), but adds extra fields that are needed for managing the inode while it's in use:
->     *   `ref` (Reference Count): Counts how many in-memory references point to this inode. The kernel won't discard an inode from memory as long as its reference count is greater than zero.
->     *   `lock` (Sleep Lock): A lock to prevent race conditions when multiple processes try to access the same inode simultaneously.
->     *   `valid`: A flag indicating whether the in-memory inode's data has been loaded from the disk and is valid.
-> 
+>     - `ref` (Reference Count): Counts how many in-memory references point to this inode. The kernel won't discard an inode from memory as long as its reference count is greater than zero.
+>     - `lock` (Sleep Lock): A lock to prevent race conditions when multiple processes try to access the same inode simultaneously.
+>     - `valid`: A flag indicating whether the in-memory inode's data has been loaded from the disk and is valid.
+>
 > **Why the separation?**
-> 
+>
 > This design is all about **efficiency**. Disk access is extremely slow compared to memory access. The kernel can't go to the disk every time it needs to read a file's size. Instead, when an inode is first needed, the kernel:
+>
 > 1.  Reads the `struct dinode` from the disk.
 > 2.  Copies its contents into an in-memory `struct inode`.
 > 3.  Initializes the memory-only fields (`ref`, `lock`, etc.).
 > 4.  Keeps this in-memory copy in a cache (`itable`).
-> 
+>
 > All subsequent operations on the file use this fast, in-memory copy. If the inode is modified (e.g., the file size changes), the kernel updates the in-memory copy and marks it as "dirty." The changes are only written back to the on-disk `dinode` later, either periodically or when the inode is no longer in use. This strategy dramatically reduces disk I/O and improves system performance.
 
 - `uint addrs[NDIRECT + 1]` (`NDIRECT` is 12): This array holds the addresses of the data blocks that contain the file's content.
-    - `addrs[0]` to `addrs[11]` are **direct pointers** to data blocks.
-    - `addrs[12]` is an **indirect pointer**: it points to a block that itself contains an array of more block addresses.
+  - `addrs[0]` to `addrs[11]` are **direct pointers** to data blocks.
+  - `addrs[12]` is an **indirect pointer**: it points to a block that itself contains an array of more block addresses.
 
 This design is typical in UNIX-like file systems to balance simplicity with support for large files.
 
@@ -162,11 +165,11 @@ struct {
 An inode number (`inum`) refers to an inode's position on the disk. To use an inode, the kernel scans the `itable` for an entry with the correct `inum`. If not found, it allocates an entry in the `itable`, reads the inode from the disk, and caches it.
 
 > **Additional Information**
-> 
+>
 > An inode describes a single unnamed file. The inode disk structure holds metadata: the file's type, its size, the number of links referring to it, and the list of blocks holding the file's content.
-> 
+>
 > The inodes are laid out sequentially on disk. Each inode has a unique number (`inum`) that identifies its position on the disk.
-> 
+>
 > The kernel keeps the `itable` as an in-memory cache of active inodes. This provides a single place to synchronize access from multiple processes and avoids repeated disk reads. The in-memory inodes also include bookkeeping information not stored on disk, like the reference count (`ref`).
 
 ### File Descriptors
@@ -205,6 +208,7 @@ struct stat {
 ```
 
 When a user program calls `fstat(fd, &st)`, the kernel performs these steps:
+
 1.  It uses the file descriptor `fd` to index into the current process's `ofile` table (`p->ofile[fd]`).
 2.  This gives it a pointer to the `struct file` for the open file.
 3.  The `struct file` contains a pointer to the in-memory `struct inode`.
@@ -212,15 +216,14 @@ When a user program calls `fstat(fd, &st)`, the kernel performs these steps:
 
 In summary, the file descriptor is the key that connects a user's request to the kernel's internal representation of an open file.
 
-
 # Chapter 2: Operating System Organization
 
 ## Boot Sequence
 
 > **BOOT SEQUENCE**
-> 
+>
 > Isn't it just amazing to see how the electrons become interactive?
-> 
+>
 > ![40mPalbum](https://github.com/user-attachments/assets/052cf9ab-312a-48f7-8fb2-174c9f8fb9e5)
 
 ### ONE: Power on and Load Kernel into Memory
@@ -240,7 +243,7 @@ qemu-system-riscv64 -machine virt -bios none -kernel kernel/kernel -m 128M -smp 
 - `-bios none` tells `qemu` not to use the traditional bios.
 - `-kernel kernel/kernel` explicitly tells the `qemu` the location of the kernel file.
 
-The kernel linker file `/kernel/kernel.ld` defines the loading address, i.e. where the first instruction is stored (in physical address). 
+The kernel linker file `/kernel/kernel.ld` defines the loading address, i.e. where the first instruction is stored (in physical address).
 
 ```
 OUTPUT_ARCH( "riscv" )
@@ -258,6 +261,7 @@ SECTIONS
 ```
 
 ### TWO: Set up Stack for Each CPU (/kernel/entry.S)
+
 Looking at the `/kernel/kernel.asm` file, we can see the contents stored in `0x80000000`:
 
 ```asm
@@ -333,8 +337,8 @@ Recall that the stack grows to the lower address. The free space in the stack of
 
 The assembly code of the kernel indicates that the after the entry, the code calls `start`, which is defined in [`/kernel/start.c`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/util/xv6-OS/kernel/start.c).
 
-
 1. Set the Return Privilege Mode
+
 ```C
 /* Existing code ... */
 
@@ -353,9 +357,10 @@ start()
 ```
 
 > The constant definition can be found in [`/kernel/riscv.h`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/util/xv6-OS/kernel/riscv.h):
+>
 > ```C
 > // Machine Status Register, mstatus
-> 
+>
 > #define MSTATUS_MPP_MASK (3L << 11) // previous mode.
 > #define MSTATUS_MPP_M (3L << 11)
 > #define MSTATUS_MPP_S (1L << 11)
@@ -376,7 +381,6 @@ This code reads `mstatus`, clears the existing MPP bits, and then sets them to `
 ```
 
 The `mepc` (Machine Exception Program Counter) register holds the address where execution should resume after an `mret`. This line sets `mepc` to the memory address of the `main()` function.
-
 
 Now, the `mret` instruction knows where to jump (main) and which mode to enter (Supervisor).
 
@@ -402,11 +406,11 @@ By default, all traps (interrupts and exceptions) are handled in M-mode. This is
 `medeleg` (Machine Exception Delegation) and `mideleg` (Machine Interrupt Delegation) are registers that control this. Writing `0xffff` (all bits set to 1) to them tells the hardware: "Don't bother me in M-mode. If any interrupt or exception occurs, forward it directly to the handler in S-mode."
 
 > What's Interrupt and Exception? Why is it Inefficient to be Handled in M-Mode?
-> 
+>
 > An **exception** is an unexpected event from within the CPU, e.g., an illegal instruction, a page fault, or a system call from user mode (the `ecall` instruction). An **interrupt** is an external event, e.g., a timer tick or a notification that a disk has finished reading a block.
-> 
+>
 > In RISC-V, the highest privilege level is Machine Mode (M-Mode). It is the most trusted part of the system and has full control over the hardware. When the system boots, it starts in M-Mode. The default behavior is for all traps (interrupts and exceptions) to be handled in M-Mode. This ensures that the machine has a predictable way to respond to critical events from the very beginning.
-> 
+>
 > However, having the OS kernel (which runs in Supervisor Mode, S-Mode) constantly switch back to M-Mode for every single trap is inefficient. The delegation registers (`medeleg` and `mideleg`) allow M-Mode to selectively forward traps to S-Mode, letting the OS handle them directly without the overhead of a privilege level change. This is why xv6 immediately delegates all interrupts and exceptions to S-mode during startup.
 
 5. Enable Supervisor-level Interrupts
@@ -446,30 +450,32 @@ PMP is a hardware feature that can restrict memory access for different privileg
 This calls the `timerinit()` function to set up the hardware clock to start generating timer interrupts. These are essential for scheduling and multitasking.
 
 > `timerinit()` function handles the one-time setup for the hardware timer on each CPU core.
+>
 > ```C
 > void
 > timerinit()
 > {
 >   // enable supervisor-mode timer interrupts.
 >   w_mie(r_mie() | MIE_STIE);
->   
+>
 >   // enable the sstc extension (i.e. stimecmp).
->   w_menvcfg(r_menvcfg() | (1L << 63)); 
->   
+>   w_menvcfg(r_menvcfg() | (1L << 63));
+>
 >   // allow supervisor to use stimecmp and time.
 >   w_mcounteren(r_mcounteren() | 2);
->   
+>
 >   // ask for the very first timer interrupt.
 >   w_stimecmp(r_time() + 1000000);
 > }
 > ```
+>
 > w_mie(...): Enables machine-level timer interrupts (MIE_STIE).
-> 
+>
 > w_menvcfg(...): Enables a specific RISC-V extension (sstc) that allows the supervisor to set its own timer compare value.
 > w_mcounteren(...): Explicitly allows S-mode to access the timer registers.
-> 
+>
 > w_stimecmp(...): This is the key part. It sets a "deadline" for the timer.
-> 
+>
 > r_time() reads the current time, and we add a small offset (1,000,000 ticks). When the hardware clock's value reaches this deadline, it will trigger the first timer interrupt. This interrupt will be handled in S-mode, allowing the kernel to perform tasks like process scheduling.
 
 8. Store Hart (CPU) ID
@@ -492,6 +498,7 @@ This ID is then stored in the `tp` (thread pointer) register. This is a clever t
 ```
 
 This is the final, critical step. The `mret` instruction does the following automatically:
+
 1. Sets the privilege level to the value stored in mstatus.MPP (which we set to Supervisor).
 2. Jumps to the address stored in mepc (which we set to main).
 
@@ -501,7 +508,7 @@ After this instruction, the CPU is no longer in M-mode. It is now in S-mode and 
 
 After `start()` prepares the machine and switches to Supervisor mode, all CPU cores jump to `main()`.
 
-The `main()` function is the heart of the xv6 kernel initialization.  However, they behave differently based on their ID. The logic is split to ensure that global kernel systems are initialized only once, while per-CPU systems are initialized on every core. This is managed by checking `cpuid()`, which returns the current core's ID.
+The `main()` function is the heart of the xv6 kernel initialization. However, they behave differently based on their ID. The logic is split to ensure that global kernel systems are initialized only once, while per-CPU systems are initialized on every core. This is managed by checking `cpuid()`, which returns the current core's ID.
 
 > The following code is from [`/kernel/main.c`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/util/xv6-OS/kernel/main.c).
 
@@ -550,6 +557,7 @@ Then, it performs a sequence of critical initializations:
     __sync_synchronize();
     started = 1;
 ```
+
 - `kinit()`: Initializes the physical page allocator. This system manages the computer's physical RAM, keeping track of which pages are free and which are in use.
 - `kvminit()`: Creates the kernel's page table. This sets up the virtual memory layout for the kernel, mapping virtual addresses to physical addresses. However, it does not turn on paging yet.
 - `kvminithart()`: This is a per-hart (per-CPU) function that enables paging. It loads the address of the newly created kernel page table into the `satp` register. From this point on, the boot CPU is using virtual memory.
@@ -587,13 +595,13 @@ Once started is 1, they proceed with their own per-CPU initialization:
 After its initialization is complete (whether it's the boot CPU or another core), every CPU calls the `scheduler()` function. The scheduler's job is to find a runnable process and start executing it. Since no CPU ever returns from the scheduler, this is the final step of the boot process. The kernel is now fully running, managing processes, and ready to handle interrupts and system calls.
 
 ```C
-  scheduler();        
+  scheduler();
 }
 ```
 
 ### FIVE: Create First Process (/kernel/proc.c - userinit())
 
-The `userinit` function is called by the boot CPU (`hart 0`) to create the very first user-space process. 
+The `userinit` function is called by the boot CPU (`hart 0`) to create the very first user-space process.
 
 ```C
 // Set up first user process.
@@ -604,7 +612,7 @@ userinit(void)
 
   p = allocproc();
   initproc = p;
-  
+
   p->cwd = namei("/");
 
   p->state = RUNNABLE;
@@ -695,9 +703,9 @@ Now the system has successfully booted, and the `shell` is running as the child 
 ## Systemcall Procedure
 
 > **SYSTEMCALL PRODEDURE**
-> 
+>
 > See everyone as enemy. That's the moral of the kernel.
-> 
+>
 > ![nekomiku](https://github.com/user-attachments/assets/6704ec4f-5eee-405e-b62b-a154f1a5f16d)
 
 When invoking a systemcall from userspace, the OS must switch from user space to kernel space, and then change the CPU mode from the user mode to supervisor (kernel) mode to execute some privilege instructions.
@@ -709,9 +717,9 @@ The general steps can be demonstrated by the following graph.
 We will dig into the source code of each step and see in detail how does it work.
 
 > The example code we used below are from the practice problem of Chapter 2 in the xv6 book:
-> 
+>
 > "Add a system call to xv6 that returns the amount of free memory available."
-> 
+>
 > The detailed implemention method is documented after explaining the general steps.
 
 ### ONE: User Program Calls a Library Function
@@ -724,6 +732,7 @@ int free = freemem();
 ```
 
 > We can call this function because it is declared in `user.h`:
+>
 > ```C
 > // system calls
 > int fork (void);
@@ -762,16 +771,16 @@ We can see that the load the immediate value `SYS_freemem` into the register `a7
 ```
 
 > `usys.pl` will generate the assembly file `usys.S` using the following configuration for each `entry`.
-> 
+>
 > ```C
 > #!/usr/bin/perl -w
-> 
+>
 > # Generate usys.S, the stubs for syscalls.
-> 
+>
 > print "# generated by usys.pl - do not edit\n";
-> 
+>
 > print "#include \"kernel/syscall.h\"\n";
-> 
+>
 > sub entry {
 >     my $prefix = "sys_";
 >     my $name = shift;
@@ -786,7 +795,7 @@ We can see that the load the immediate value `SYS_freemem` into the register `a7
 >     print " ecall\n";
 >     print " ret\n";
 > }
-> 	
+>
 > entry("fork");
 > entry("exit");
 > /* Existing code ... */
@@ -885,7 +894,7 @@ A system call lets user programs request services from the kernel by trapping in
 ### Summary Diagram
 
 ```
-User program (freemem()) 
+User program (freemem())
    ↓
 System call stub (li a7, SYS_freemem; ecall)
    ↓
@@ -933,14 +942,14 @@ freemem (void)
 
 This function, `freemem`, is the core implementation for calculating the total amount of free physical memory available to the kernel. It works by iterating through a linked list of free memory pages.
 
--   **`struct run *r;`**: Declares a pointer `r` which will be used to traverse the list of free pages. Each node in the list is a `struct run`.
--   **`acquire(&kmem.lock);`**: Before accessing the shared free list (`kmem.freelist`), it acquires a lock. This is crucial in a multi-core system to prevent race conditions where multiple CPUs might try to allocate or free memory at the same time.
--   **`r = kmem.freelist;`**: It initializes `r` to point to the head of the free list. `kmem.freelist` is the starting point of the linked list of all available memory pages.
--   **`while (r)`**: It loops as long as `r` is not null, meaning there are still free pages in the list to count.
--   **`count += PGSIZE;`**: For each free page (`run`) it encounters, it adds `PGSIZE` (the size of a single page, typically 4096 bytes) to the total `count`.
--   **`r = r->next;`**: It moves to the next page in the linked list.
--   **`release(&kmem.lock);`**: After it has finished traversing the list, it releases the lock, allowing other parts of the kernel to access the memory allocator again.
--   **`return count;`**: Finally, it returns the total calculated free memory in bytes.
+- **`struct run *r;`**: Declares a pointer `r` which will be used to traverse the list of free pages. Each node in the list is a `struct run`.
+- **`acquire(&kmem.lock);`**: Before accessing the shared free list (`kmem.freelist`), it acquires a lock. This is crucial in a multi-core system to prevent race conditions where multiple CPUs might try to allocate or free memory at the same time.
+- **`r = kmem.freelist;`**: It initializes `r` to point to the head of the free list. `kmem.freelist` is the starting point of the linked list of all available memory pages.
+- **`while (r)`**: It loops as long as `r` is not null, meaning there are still free pages in the list to count.
+- **`count += PGSIZE;`**: For each free page (`run`) it encounters, it adds `PGSIZE` (the size of a single page, typically 4096 bytes) to the total `count`.
+- **`r = r->next;`**: It moves to the next page in the linked list.
+- **`release(&kmem.lock);`**: After it has finished traversing the list, it releases the lock, allowing other parts of the kernel to access the memory allocator again.
+- **`return count;`**: Finally, it returns the total calculated free memory in bytes.
 
 2. Since the system call dispatcher (`syscall()` in `/kernel/syscall.c`) would index into `[SYS_freemem] sys_freemem` to run `sys_freemem` in `sysproc.c`, we should:
 
@@ -1000,7 +1009,7 @@ sub entry {
     print " ecall\n";
     print " ret\n";
 }
-	
+
 entry("fork");
 entry("exit");
 entry("wait");
@@ -1026,11 +1035,11 @@ entry("freemem");   # entry for freemem added here
 ```
 
 > **Which language is it?**
-> 
+>
 > Perl is a high-level, interpreted programming language known for its powerful text processing capabilities. It was originally developed for report processing but has grown to support a wide range of tasks, including system administration, web development, and automation.
-> 
+>
 > Key features of Perl:
-> 
+>
 > - Excellent for regular expressions and string manipulation
 > - Dynamic typing and automatic memory management
 > - Supports procedural, object-oriented, and functional programming styles
@@ -1092,7 +1101,6 @@ Don't forget to add this to `Makefile` to include it in the compilation.
 
 ![WIKIC2systemcallProcedureResult](https://github.com/user-attachments/assets/ab2b36a9-6aa2-4040-aa3e-96c5f97ae163)
 
-
 # Chapter 3: Page Tables
 
 ## Fundamental Concept
@@ -1118,8 +1126,9 @@ Virtual memory is a technique that allows programs to use memory addresses indep
 The Memory Management Unit (MMU) is a hardware component in the CPU that translates these virtual addresses used by programs into physical addresses in RAM. When a program accesses memory, the MMU uses page tables to look up the corresponding physical address, enabling features like isolation, protection, and efficient use of memory.
 
 > **SV39**
-> 
+>
 > Sv39 is a virtual memory address translation scheme defined by the RISC-V architecture for 64-bit systems. The “Sv” stands for “Supervisor Virtual,” and “39” refers to the number of bits in the virtual address supported by this scheme.
+>
 > - Virtual Address Width: 39 bits (out of 64; upper bits must be sign-extended).
 > - Physical Address Width: Typically up to 56 bits, but actual hardware implementations may support less.
 > - Page Size: 4 KiB (4096 bytes).
@@ -1130,6 +1139,7 @@ The Memory Management Unit (MMU) is a hardware component in the CPU that transla
 Page table stores the mapping between virtual addresses (used by programs) and physical addresses (locations in RAM). Each mapping is called an **entry**. The amount of entries in one page table is determined by the operating system design.
 
 Each entry in the page table consists of two parts:
+
 1. Physical Page Number (PPN)
 2. Flags
 
@@ -1226,7 +1236,6 @@ The lower `12` bits of a physical address represent the offset within a page. Th
 
 The `PTE2PA` macro performs the reverse operation, returning the start address of the specific page table.
 
-
 - `PTE_V`, `PTE_R`, `PTE_W`, `PTE_X`, `PTE_U`: PTE flags (valid, read, write, execute, user).
 
 ```C
@@ -1255,11 +1264,10 @@ To `PGROUNDUP(sz)`, it means to rounds size or address `sz` up to the next page 
 For example, if `sz = 0x80123456`, then `PGROUNDUP(sz) = 0x80124000`.
 
 > **Why Adding `PGSIZE-1` instead of `PGSIZE`?**
-> 
+>
 > If `sz` is already page-aligned (e.g., `0x1000`), this will round it up to the next page (`0x2000`), which is not what we want. We want it to stay at `0x1000`.
-> 
+>
 > Adding `PGSIZE-1` ensures that already-aligned addresses stay the same, and unaligned addresses round up to the next page. Adding `PGSIZE` would always round up, even if already aligned, which is not desired.
-
 
 - `MAKE_SATP` / `w_satp` / `sfence_vma`: set `satp` register and flush TLBs.
 
@@ -1309,12 +1317,12 @@ This part maps device memory (`UART` and virtio disk) into the kernel's address 
 > #ifdef LAB_NET
 >   // PCI-E ECAM (configuration space), for pci.c
 >   kvmmap(kpgtbl, 0x30000000L, 0x30000000L, 0x10000000, PTE_R | PTE_W);
-> 
+>
 >   // pci.c maps the e1000's registers here.
 >   kvmmap(kpgtbl, 0x40000000L, 0x40000000L, 0x20000, PTE_R | PTE_W);
-> #endif  
+> #endif
 > ```
-> 
+>
 > (Optional, for networking lab) Maps PCIe configuration and network device registers.
 
 ```C
@@ -1341,11 +1349,12 @@ This maps the kernel code (text) as read/execute only, and maps the kernel data 
 
   // allocate and map a kernel stack for each process.
   proc_mapstacks(kpgtbl);
-  
+
   return kpgtbl;
 }
 
 ```
+
 This maps the trampoline code (used for trap entry/exit) at a fixed high address. It allocates and maps a kernel stack for each process.
 
 Returns the initialized kernel page table.
@@ -1429,17 +1438,16 @@ In this lab, during level 2 and level 1, if `*pte` is a leaf PTE, it will return
 In the standard implementation, the code will search to the lowest page table (level 0) and return the address of the leaf PTE there.
 
 > **A Leaf PTE**
-> 
+>
 > A leaf page table entry (PTE) is one that directly maps to a physical page rather than pointing to another page table. The macro `PTE_LEAF (*pte)` will check if `*pte` is a leaf pte.
-> 
+>
 > ```C
 > #if defined(LAB_MMAP) || defined(LAB_PGTBL) || defined(LAB_COW)
 > #define PTE_LEAF(pte) (((pte) & PTE_R) | ((pte) & PTE_W) | ((pte) & PTE_X))
 > #endif
 > ```
-> 
+>
 > This section will be compiled if `LAB_MMAP`, `LAB_PGTBL` or `LAB_COW` is set. And it will perform bitwise AND between `pte` and `PTE_R`, `PTE_W` and `PTE_X`. If any of these flags are set, it indicates that this entry is not just a pointer to another page table, we can operate on the address, i.e. a leaf PTE.
-
 
 ```C
         }
@@ -1460,6 +1468,7 @@ If the valid bit isn't set in the `*pte`, indicating that this PTE doesn't point
 The code will firstly check if flag `alloc` is set. If `alloc == 0`, the whole function will return `0` immediately, giving a failing signal. If `alloc == 1`, it will try to allocate a new page table by running `kalloc()`, which returns the starting address of the newly-allocated page table.
 
 > Note that the type of return address is casted into `pde_t*`, which is a pointer to page directory entry (PDE).
+>
 > ```C
 > /* In /kernel/type.h */
 > typedef uint64 pde_t;
@@ -1568,7 +1577,6 @@ It constructs the final PTE value and writes it into the page table. The permiss
 
 The loop breaks if the last page has been mapped (`a == last`). Otherwise, both the virtual address (`a`) and the physical address (`pa`) are incremented by PGSIZE to move to the next page in their respective ranges.
 
-
 ### Switch Every CPU's Page Table to the New One
 
 ```C
@@ -1601,7 +1609,7 @@ sfence_vma()
 
 // supervisor address translation and protection;
 // holds the address of the page table.
-static inline void 
+static inline void
 w_satp(uint64 x)
 {
   asm volatile("csrw satp, %0" : : "r" (x));
@@ -1610,26 +1618,162 @@ w_satp(uint64 x)
 
 - `kvminithart()` is called on each CPU (hart) to switch to the kernel's page table and enable paging (virtual memory).
 
-
 - `sfence_vma()` is a RISC-V instruction that flushes the TLB (Translation Lookaside Buffer), ensuring that any changes to the page tables are visible to the hardware.
 
 - `w_satp()` writes a value to the `satp` register, which tells the CPU which page table to use for address translation.
 
 - `MAKE_SATP(kernel_pagetable)` constructs the correct value for the `satp` register, encoding the paging mode (Sv39) and the physical address of the root page table. It combines the mode and the physical address of the page table root (shifted right by 12, since the lower 12 bits are always zero for page-aligned addresses).
 
+## `kalloc.c` Explanation
+
+### Global Variables
+
+```C
+extern char end[]; // first address after kernel.
+                   // defined by kernel.ld.
+
+struct run {
+  struct run *next;
+};
+
+struct {
+  struct spinlock lock;
+  struct run *freelist;
+} kmem;
+```
+
+- `end`: Marks the first address after the kernel in memory. This is defined in the linker script (kernel.ld).
+- `kmem`: A structure containing:
+  - A spinlock (`kmem.lock`) to ensure thread-safe access to the memory allocator.
+  - A pointer to the free list (`kmem.freelist`), which is a linked list of free memory pages.
+
+### Functions
+
+1. `kinit()`: Initializes the memory allocator.
+
+```C
+void
+kinit()
+{
+  initlock(&kmem.lock, "kmem");
+  freerange(end, (void*)PHYSTOP);
+}
+```
+
+- Calls `initlock()` to initialize the spinlock for `kmem`.
+- Calls `freerange()` to add all available memory pages (from `end` to `PHYSTOP`) to the free list.
+
+2. `freerange(void *pa_start, void *pa_end)`: Adds a range of physical memory pages to the free list.
+
+```C
+void
+freerange(void *pa_start, void *pa_end)
+{
+  char *p;
+  p = (char*)PGROUNDUP((uint64)pa_start);
+  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE)
+    kfree(p);
+}
+```
+
+- Aligns the starting address (`pa_start`) to the next page boundary using `PGROUNDUP`.
+- Iterates through the memory range in page-sized increments (`PGSIZE`), calling `kfree()` to add each page to the free list.
+
+3. `kfree(void *pa)`: Frees a 4096-byte page of memory and adds it to the free list.
+
+```C
+// Free the page of physical memory pointed at by pa,
+// which normally should have been returned by a
+// call to kalloc().  (The exception is when
+// initializing the allocator; see kinit above.)
+void
+kfree(void *pa)
+{
+  struct run *r;
+
+  if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
+    panic("kfree");
+
+  // Fill with junk to catch dangling refs.
+  memset(pa, 1, PGSIZE);
+
+  r = (struct run*)pa;
+
+  acquire(&kmem.lock);
+  r->next = kmem.freelist;
+  kmem.freelist = r;
+  release(&kmem.lock);
+}
+```
+
+- Validates the address `pa` to ensure it is page-aligned, within the valid range, and not below `end`.
+- Fills the page with junk data (`1`) to catch dangling references.
+- Converts the page address to a `struct run` and adds it to the free list:
+  - Acquires the spinlock to ensure thread safety.
+  - Updates the freelist pointer to include the newly freed page.
+  - Releases the spinlock.
+
+> **How the Free List Works?**
+> The free list is a singly linked list where each node represents a free memory page. Each node (`struct run`) contains a `next` pointer that links to the next free page. The `kmem.freelist` pointer always points to the head of the list.
+
+Suppose the free list initially contains two pages:
+
+```
+kmem.freelist -> Page1 -> Page2 -> NULL
+```
+
+When `kfree()` is called to free `Page3`:
+
+- `Page3->next` is set to `kmem.freelist` (i.e., `Page1`).
+- `kmem.freelist` is updated to point to `Page3`.
+
+The updated free list looks like this:
+
+```
+kmem.freelist -> Page3 -> Page1 -> Page2 -> NULL
+```
+
+4. `kalloc()`: Allocates a 4096-byte page of memory.
+
+```C
+// Allocate one 4096-byte page of physical memory.
+// Returns a pointer that the kernel can use.
+// Returns 0 if the memory cannot be allocated.
+void *
+kalloc(void)
+{
+  struct run *r;
+
+  acquire(&kmem.lock);
+  r = kmem.freelist;
+  if(r)
+    kmem.freelist = r->next;
+  release(&kmem.lock);
+
+  if(r)
+    memset((char*)r, 5, PGSIZE); // fill with junk
+  return (void*)r;
+}
+
+```
+
+- Acquires the spinlock to access the free list safely.
+- Removes the first page from the free list (if available).
+- Releases the spinlock.
+- If a page was allocated, fills it with junk data (`5`) to catch uninitialized usage.
+- Returns the allocated page's address, or `0` if no memory is available.
 
 # Chapter 4: Traps and System Calls
 
 ## System Calls Arguments
 
 > **SYSTEM CALLS ARGUMENTS**
-> 
+>
 > Operating systems are not abstract theories; they are living, breathing pieces of software.
-> 
+>
 > ![shiroiyuki](https://github.com/user-attachments/assets/acf10804-4155-46cc-9894-4f1ac3c4e08f)
 
-
-System call arguments start out in the user registers, and are then moved to the trap frame by the kernel trap code. 
+System call arguments start out in the user registers, and are then moved to the trap frame by the kernel trap code.
 
 ### `argint`, `argaddr`, `argfd` and `argraw`
 
@@ -1714,7 +1858,7 @@ This gets the file descriptor number (`fd`) from the system call arguments.
 - `fd < 0 || fd >= NOFILE`: Checks if fd is within valid range.
 
 > `NOFILE` is defined in `param.h`:
-> 
+>
 > ```C
 > #define NPROC        64  // maximum number of processes
 > #define NCPU          8  // maximum number of CPUs
@@ -1726,7 +1870,7 @@ This gets the file descriptor number (`fd`) from the system call arguments.
 - `(f=myproc()->ofile[fd]) == 0`: Checks if the file descriptor corresponds to an open file by retrieving the `struct file` pointer from the process's open file table. If the pointer is null, the file is not open.
 
 > `myproc()` in `/kernel/proc.c` will return the current `struct proc *`, or zero if none.
-> 
+>
 > ```C
 > struct proc*
 > myproc(void)
@@ -1738,16 +1882,17 @@ This gets the file descriptor number (`fd`) from the system call arguments.
 >   return p;
 > }
 > ```
-> 
+>
 > `ofile[fd]` declared in `/kernel/proc.h` will keep track of all opened files within its process.
-> 
+>
 > ```C
 >   struct file *ofile[NOFILE];  // Open files
 > ```
 
-3. If invalid, Returns `-1` to indicate an error. 
+3. If invalid, Returns `-1` to indicate an error.
 
 If valid:
+
 - If `pfd` is not `NULL`, stores the file descriptor number in `*pfd`.
 - If `pf` is not `NULL`, stores the pointer to the struct file in `*pf`.
 - Returns `0` for success.
@@ -1839,7 +1984,7 @@ copyinstr (pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 Since `pagetable` is not the current page table, `copyinstr` uses `walkaddr` (which calls walk) to look up `srcva` in `pagetable`, yielding physical address `pa0`.
 
 > `walkaddr` takes user process's page table `pagetable` and user-provided virtual address `va` as arguments:
-> 
+>
 > ```C
 > // Look up a virtual address, return the physical address,
 > // or 0 if not mapped.
@@ -1849,10 +1994,10 @@ Since `pagetable` is not the current page table, `copyinstr` uses `walkaddr` (wh
 > {
 >   pte_t *pte;
 >   uint64 pa;
-> 
+>
 >   if (va >= MAXVA)
 >     return 0;
-> 
+>
 >   pte = walk (pagetable, va, 0);
 >   if (pte == 0)
 >     return 0;
@@ -1864,13 +2009,13 @@ Since `pagetable` is not the current page table, `copyinstr` uses `walkaddr` (wh
 >   return pa;
 > }
 > ```
-> 
+>
 > `walkaddr` calls `walk(pagetable, va0, 0)` to find the actual physical page table entry (`pte`) for the user’s virtual address. Then, it checks that the `pte` is valid (`PTE_V`) and accessible to user code (`PTE_U`). Here, `walkaddr` checks that the user-supplied virtual address is part of the process’s user address space, so programs cannot trick the kernel into reading other memory. After checking, it extracts the physical address (`pa`) from the `pte` using `pa = PTE2PA (*pte)`.
-> 
+>
 > The return physical address is stored in `pa0` in `copyinstr`.
-> 
+>
 > `walk` will traverse the page table and find the corresponding page table entry. We will skip the details of it for now. However, it's necessary to understand its arguments.
-> 
+>
 > ```C
 > // Return the address of the PTE in page table pagetable
 > // that corresponds to virtual address va.  If alloc!=0,
@@ -1882,18 +2027,18 @@ In xv6, the kernel’s page table is set up so that every physical address in RA
 
 This means that once copyinstr has the physical address (`pa0`), it can safely copy bytes from `(char *)(pa0 + offset)` to the kernel buffer `dst`. The kernel does not need to switch page tables or do anything special; it can just dereference the pointer and copy the data.
 
-
 # Reference
 
 ## RISC-V assembly
 
 > **RISC-V ASSEMBLY**
-> 
+>
 > You need to down to the assembly if you are serious...
-> 
+>
 > ![mikufromup](https://github.com/user-attachments/assets/23b9780f-37dc-4c0c-99a8-6f16c3a1ecae)
 
 ### Basic Syntax
+
 RISC-V has a very regular and simple instruction format. Most instructions follow this pattern:
 
 `mnemonic destination_register, source_register1, source_register2`
@@ -1934,9 +2079,9 @@ Therefore, `a0` now holds the value of `0x1000`.
 ## Array of Function Pointers
 
 > **ARRAY OF FUNCTION POINTERS**
-> 
+>
 > Wait, an array for pointers? And the pointer points to function?
-> 
+>
 > ![teachingmiku](https://github.com/user-attachments/assets/99c46fe5-eb5b-407f-8b45-2d183b42474e)
 
 Suppose you have several functions that take an `int` and return an `int`:
