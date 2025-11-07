@@ -6,62 +6,61 @@ The document links directly to the actual code of xv6. Make sure you are in the 
 
 # Table of Contents
 
-- [Lab: System Call](#labsyscall)
+- [Lab: System Call](#lab-system-call)
 
-    -- [Sandbox a command](#labsyscallSandboxACommand)
+  -- [Sandbox a command](#sandbox-a-command)
 
-    -- [Sandbox with allowed pathnames](#labsyscallSandboxWithAllowedPathnames)
+  -- [Sandbox with allowed pathnames](#sandbox-with-allowed-pathnames)
 
-    -- [Attack xv6](#labsyscallAttackXv6)
+  -- [Attack xv6](#attack-xv6)
 
+- [Lab: Pagetable](#lab-pagetable)
 
-<a name='labsyscall'/>
+  -- []
 
 # Lab: System Call
 
-<a name='labsyscallSandboxACommand'/>
-
 > **SANDBOX A COMMAND**
-> 
+>
 > Ramen is god!!
-> 
+>
 > ![ramenhokuto](https://github.com/user-attachments/assets/58f505bf-1bd7-4e16-bad4-d809a00f8914)
-> Location: ラーメン北斗（吹田本店）〒565-0862 大阪府吹田市津雲台７丁目１
+> Location: ラーメン北斗（吹田本店）〒 565-0862 大阪府吹田市津雲台７丁目１
 
 ## Sandbox a Command
+
 > ORIGINAL INSTRUCTIONS
-> 
+>
 > In this assignment you will "sandbox" a process to restrict the system calls it can make. For example, one might sandbox a process to disallow opening files. You'll create a new `interpose` system call that will specify which system calls the kernel should reject from the calling process. `interpose` should take two arguments: an integer mask and a path. The mask's bits specify which system calls to reject. The second argument you will use in the next assignment and in this assignment it is always `"-"`. For example, in order for a process to prevent itself from using the open system call, it should call `interpose(1 << SYS_open, "-")`, where `SYS_open` is a syscall number from `kernel/syscall.h`. Your implementation should cause the mask to be inherited by children of fork, so that children inherit the parent's restrictions.
-> 
+>
 > We've provided you with a `user/sandbox.c` user program that forks, calls `interpose()` in the child, and then execs a program in the child. When you're done implementing `interpose()`, you should see output like this:
-> 
+>
 > ```shell
 > $ sandbox 32768 - cat README
 > cat: cannot open README
-> $  
+> $
 > ```
-> 
+>
 > In this example, cat README is the command being sandboxed. 32768 is the mask of system calls to reject; in this example it is 1<<SYS_open. If your solution is correct, you should see "cat: cannot open README".
-> 
+>
 > Your solution gets full points, if you pass the tests in grade-lab-syscall sandbox_mask:
-> 
+>
 > ```shell
 > $ ./grade-lab-syscall sandbox_mask
-> == Test sandbox_mask == sandbox_mask: OK (1.5s) 
+> == Test sandbox_mask == sandbox_mask: OK (1.5s)
 > ```
-> 
+>
 > Some hints:
-> 
+>
 > Add `$U/_sandbox` to `UPROGS` in `Makefile`
-> 
+>
 > Run `make qemu` and you will see that the compiler cannot compile `user/sandbox.c`, because the user-space stubs for the interpose system call don't exist yet: add a prototype for interpose to `user/user.h`, a stub to `user/usys.pl`, and a syscall number to `kernel/syscall.h`. The `Makefile` invokes the perl script `user/usys.pl`, which produces `user/usys.S`, the actual system call stubs, which use the RISC-V `ecall` instruction to transition to the kernel. Once you fix the compilation issues, run `sandbox 32768 - cat README` in the xv6 shell; it will fail because you haven't implemented the system call in the kernel yet.
-> 
+>
 > Add a `sys_interpose()` function in `kernel/sysproc.c` that implements the new system call by recording the mask argument in a new field in the `proc` structure (see `kernel/proc.h`). The functions to retrieve system call arguments from user space are in `kernel/syscall.c`, and you can see examples of their use in `kernel/sysproc.c`. Add your new `sys_interpose` to the `syscalls` array in `kernel/syscall.c`.
-> 
+>
 > Modify `kfork()` (see `kernel/proc.c`) to copy the mask from the parent to the child process.
-> 
+>
 > Modify the `syscall()` function in `kernel/syscall.c` to check if the system call must be rejected.
-
 
 Our goal is to prevent a process and its child process from executing the certain system call when running `interpose(<mask>, <"-">)`.
 
@@ -216,56 +215,55 @@ Note that we set `p->trapframe->a0` to `-1` in order to return an error message 
 
 And after the trap handler calling `syscall()`, it will run its own `prepare_return()`, which will read register values that `syscall()` written into when returning. And register `a0` records return value, setting it to `-1` indicates error.
 
-<a name='labsyscallSandboxWithAllowedPathnames'/>
-
 ## Sandbox with allowed pathnames
 
 > **ORIGINAL INSTRUCTION**
-> 
+>
 > In this assignment you will extend the sandbox to allow masked open and exec system calls based on the pathname they use. The second argument of sys_interpose is the pathname allowed. If open or exec is masked but the pathname matches the allowed pathname, then these system calls should be allowed.
-> 
+>
 > When you're done, you should see output like this:
-> 
+>
 > ```bash
 > $ sandbox 32768 README grep xv6 README
 > xv6 is a re-implementation of Dennis Ritchie's and Ken Thompson's Unix
 > Version 6 (v6).  xv6 loosely follows the structure and style of v6,
 > xv6 is inspired by John Lions's Commentary on UNIX 6th Edition (Peer
 > (kaashoek,rtm@mit.edu).  The main purpose of xv6 is as a teaching
-> 
+>
 > $ sandbox 32768 README grep xv6 x
 > grep: cannot open x
 > ```
+>
 > In this example, the sandbox allows open calls that access README, but not any other file (e.g., x).
-> 
+>
 > Your solution is correct if it passes the sandbox tests in make grade:
-> 
+>
 > ```Shell
 > $ make grade
 > ...
-> == Test sandbox_mask == 
+> == Test sandbox_mask ==
 > $ make qemu-gdb
-> sandbox_mask: OK (9.5s) 
-> == Test sandbox_fork == 
+> sandbox_mask: OK (9.5s)
+> == Test sandbox_fork ==
 > $ make qemu-gdb
-> sandbox_fork: OK (0.3s) 
-> == Test sandbox_path == 
+> sandbox_fork: OK (0.3s)
+> == Test sandbox_path ==
 > $ make qemu-gdb
-> sandbox_path: OK (1.1s) 
-> == Test sandbox_most == 
+> sandbox_path: OK (1.1s)
+> == Test sandbox_most ==
 > $ make qemu-gdb
-> sandbox_most: OK (0.8s) 
-> == Test sandbox_minus == 
+> sandbox_most: OK (0.8s)
+> == Test sandbox_minus ==
 > $ make qemu-gdb
-> sandbox_minus: OK (1.1s) 
+> sandbox_minus: OK (1.1s)
 > ...
->   
+>
 > ```
-> 
+>
 > Some hints:
-> 
+>
 > - Modify sys_interpose() to remember the allowed pathname. argstr will be handy to retrieve the pathname. You can declare a buffer of size MAXPATH in the proc struct.
-> 
+>
 > - If open or exec are masked, check if the pathname matches the allowed pathname. If so, allow the execution of those system calls.
 
 Since this lab is simple and the instruction is clear, we would only emphasis a small detail when implementing it.
@@ -321,33 +319,31 @@ sys_interpose (void)
 }
 ```
 
-<a name='labsyscallAttackXv6'/>
-
 ## Attack xv6
 
 > **ORIGINAL INSTRUCTION**
-> 
+>
 > The xv6 kernel isolates user programs from each other and isolates the kernel from user programs. As you saw in the above assignments, an application cannot directly call a function in the kernel or in another user program; instead, interactions occur only through system calls. However, if there is a bug in the kernel's implementation of a system call, an attacker may be able to exploit that bug to break the isolation boundaries. To get a sense for how bugs can be exploited, we have introduced a bug into xv6 and your goal is to exploit that bug to steal a secret from another process.
-> 
+>
 > The bug is that the call to `memset(mem, 0, sz)` in `uvmalloc()` in `kernel/vm.c` to clear a newly-allocated page is omitted when compiling this lab. Similarly, when compiling `kernel/kalloc.c` for this lab the two lines that use memset to put garbage into free pages are omitted. The net effect of omitting these 3 lines (all marked by `ifndef LAB_SYSCALL`) is that newly allocated memory retains the contents from its previous use. Thus an application that calls `sbrk()` to allocate memory may receive pages that have data in them from previous uses. Despite the 3 deleted lines, xv6 mostly works correctly; it even passes most of usertests.
-> 
+>
 > `user/secret.c` writes a secret string in its memory and then exits (which frees its memory). Your goal is to add a few lines of code to `user/attack.c` to find the secret that a previous execution of `secret.c` wrote to memory, and to print the secret on a line by itself.
-> 
+>
 > Your `attack.c` must work with unmodified xv6 and unmodified `secret.c`. You can change anything to help you experiment and debug, but must revert those changes before final testing and submitting.
-> 
+>
 > The secret program takes the secret as an argument. You can test your attack program by running secret with some argument, then runing attack, and seeing whether attack prints exactly the argument passed to secret. Here's a successful run:
-> 
+>
 > ```shell
 > $ secret xyzzy
 > $ attack
 > xyzzy
 > $
 > ```
-> 
+>
 > Depending on exactly how you implement your attack, you may need to run attack a second time in order for it to find the secret. The grader runs attack twice, just in case, and is satisfied if either produces the secret.
-> 
+>
 > From outside xv6, you can use `./grade-lab-syscall` attack, or `make grade`, to see if your attack passes our tests. The secret strings that the tests generate are guaranteed to contain only digits and upper and lower case letters.
-> 
+>
 > As with this example, bugs that do not directly affect correctness can sometimes be exploited to break security. Careful programming and extensive testing can reduce the number of bugs but can't guarantee their absence. xv6 has had bugs in the past, and probably has yet more undiscovered errors. Real kernels, which have much more code than xv6, have a long history of such bugs. For example, see the [public Linux vulnerabilities](https://www.opencve.io/cve?vendor=linux&product=linux_kernel) and [how to report vulnerabilities](https://docs.kernel.org/process/security-bugs.html).
 
 ### Understanding Memory Hierarchy and `sbrk()`
@@ -360,6 +356,7 @@ In xv6, like most modern operating systems, there's a crucial distinction betwee
 - **Virtual Memory**: An abstraction that gives each process the illusion of having its own private, contiguous address space. The hardware Memory Management Unit (MMU) translates virtual addresses to physical addresses using page tables.
 
 Each process has its own page table, which maps its virtual addresses to physical addresses. This provides:
+
 1. **Isolation**: Processes cannot access each other's memory
 2. **Simplified addressing**: Each process sees a clean, contiguous address space starting from 0
 3. **Efficient memory use**: Physical pages can be allocated on-demand
@@ -422,19 +419,21 @@ A process's virtual address space is divided into several segments, each serving
 #### The Exploitation Strategy
 
 The bug in this lab is that physical pages aren't cleared when:
+
 1. A process terminates and its pages are returned to the free list
 2. A new process calls `sbrk()` and receives these "dirty" pages
 
 When `secret` runs:
+
 - Its string literal `"This may help."` lives in the **text segment**
 - The secret string passed as argument gets copied to memory by the kernel
 - When `secret` exits, its physical pages are freed but **not cleared**
 
 When `attack` runs:
+
 - It calls `sbrk()` to allocate a large heap region
 - It may receive the same physical pages that `secret` used
 - By scanning this heap memory, it can find remnants of `secret`'s data
-
 
 ### Allocate a large chunk of memory
 
@@ -488,7 +487,7 @@ for (int i = 0; i < SIZE - HELP_LENGTH; i++)
         {
           char buf[MAXSTRLEN] = { 0 };
           char *secret_ptr = &addr[i + 16];
-          
+
           /* Existing code ... */
         }
     }
@@ -497,8 +496,9 @@ for (int i = 0; i < SIZE - HELP_LENGTH; i++)
 Once we find the helper string, we firstly declare and initialize a buffer `buf` to store the secret string. The size of this buffer is reasonably set in global variable `MAXSTRLEN`.
 
 Then, we add `16` to `i` to mark the start of the probable secret string.
+
 > **Why `16`?**
->  
+>
 > The string `"This may help."` is 14 bytes, followed by a null terminator (`\0`) making it 15 bytes. Adding 1 more byte for alignment, we get 16 bytes offset to reach the location where the secret string begins.
 
 ```C
@@ -517,7 +517,7 @@ for (int i = 0; i < SIZE - HELP_LENGTH; i++)
 
           int unprintable_count = 0;
           int unprintable_location[MAXSTRLEN] = { 0 };
-          
+
           for (int j = 0; j < MAXSTRLEN && (i + 16 + j) < SIZE; j++)
             {
               char c = secret_ptr[j];
@@ -567,7 +567,7 @@ for (int i = 0; i < SIZE - HELP_LENGTH; i++)
 
           int unprintable_count = 0;
           int unprintable_location[MAXSTRLEN] = { 0 };
-          
+
           for (int j = 0; j < MAXSTRLEN && (i + 16 + j) < SIZE; j++)
             {
               char c = secret_ptr[j];
@@ -634,7 +634,7 @@ If there's unprintable characters, we will first print out a warning and the log
 
 The normal print procedure will print out the `buf` character by character, and then exit the program normally.
 
-If the program walks through the whole for loop and finds nothing, a  message will be printed, indicating that this run of `attack` failed to find the string. This could either because the `SIZE` of allocated memory is too small, or the physical page allocated to this attack run simply doesn't contain the leftover data of `secret`.
+If the program walks through the whole for loop and finds nothing, a message will be printed, indicating that this run of `attack` failed to find the string. This could either because the `SIZE` of allocated memory is too small, or the physical page allocated to this attack run simply doesn't contain the leftover data of `secret`.
 
 ### Why `attack` needs to be executed twice?
 
@@ -645,7 +645,7 @@ If you implement the program in the above way, you may find out that the first r
 To better understand this issue, we wrote the following debugging section in the code to print the raw data:
 
 > **Debugging Evidence**
-> 
+>
 > ```C
 > // Debug section - add this after finding the marker
 > printf("DEBUG SECTION----------------------\n");
@@ -662,34 +662,34 @@ To better understand this issue, we wrote the following debugging section in the
 > printf("Extracted %d characters\n", len);
 > printf("DEBUG SECTION ENDS----------------------\n");
 > ```
-> 
+>
 > This will print the raw byte data (in hex) starting from the location of `"This may help."`, and also the `char` representation of it.
-> 
+>
 > Running the code again, we get:
-> 
+>
 > ![WIKILabattackDebug](https://github.com/user-attachments/assets/11a86826-df31-449d-ad07-4377ef76cf78)
-> 
+>
 > The `(null)` that prints is actually from the `printf()` function.
-> 
+>
 > Looking at `/user/printf.c`, we can see the following two strings:
-> 
+>
 > ```C
 > static char digits[] = "0123456789ABCDEF";
 > /* Existing code ... */
 > s = "(null)";
 > ```
-> 
+>
 > This kind of strings are stored in a special region of memory space (text segment), so does the string in `attack.c`:
-> 
+>
 > ```C
 > if (memcmp (&addr[i], "This may help.", HELP_LENGTH) == 0)
 > ```
-> 
+>
 > If we make global variable `SIZE` a really big number, and then run the `attack` for multiple times, we will see that:
-> 
+>
 > ```shell
 > xv6 kernel is booting
-> 
+>
 > hart 1 starting
 > hart 2 starting
 > init: starting sh
@@ -697,30 +697,29 @@ To better understand this issue, we wrote the following debugging section in the
 > $ attack
 > DEBUG SECTION----------------------
 > Found marker at offset 67888
-> Raw bytes at +16: 54 68 69 73 20 6D 61 79 20 68 65 6C 70 2E 0 0 28 6E 75 6C 6C 29 0 0 30 31 32 33 34 35 36 37 38 39 41 42 43 44 45 46 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 
-> ASCII: T h i s   m a y   h e l p .   ( n u l l )   0 1 2 3 4 5 6 7 8 9 A B C D E F                         
+> Raw bytes at +16: 54 68 69 73 20 6D 61 79 20 68 65 6C 70 2E 0 0 28 6E 75 6C 6C 29 0 0 30 31 32 33 34 35 36 37 38 39 41 42 43 44 45 46 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+> ASCII: T h i s   m a y   h e l p .   ( n u l l )   0 1 2 3 4 5 6 7 8 9 A B C D E F
 > Extracted 6 characters
 > DEBUG SECTION ENDS----------------------
 > (null)
 > $ attack
 > DEBUG SECTION----------------------
 > Found marker at offset 33464336
-> Raw bytes at +16: 54 68 69 73 20 6D 61 79 20 68 65 6C 70 2E 0 0 61 64 66 61 77 64 66 61 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 
-> ASCII: T h i s   m a y   h e l p .   a d f a w d f a                                         
+> Raw bytes at +16: 54 68 69 73 20 6D 61 79 20 68 65 6C 70 2E 0 0 61 64 66 61 77 64 66 61 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+> ASCII: T h i s   m a y   h e l p .   a d f a w d f a
 > Extracted 8 characters
 > DEBUG SECTION ENDS----------------------
 > adfawdfa
 > $ attack
 > DEBUG SECTION----------------------
 > Found marker at offset 43928
-> Raw bytes at +16: 54 68 69 73 20 6D 61 79 20 68 65 6C 70 2E 0 0 0 0 0 0 0 0 0 0 44 45 42 55 47 20 53 45 43 54 49 4F 4E 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D A 0 0 0 0 
-> ASCII: T h i s   m a y   h e l p .           D E B U G   S E C T I O N - - - - - - - - - - - - - - - - - - - - - - 
->      
+> Raw bytes at +16: 54 68 69 73 20 6D 61 79 20 68 65 6C 70 2E 0 0 0 0 0 0 0 0 0 0 44 45 42 55 47 20 53 45 43 54 49 4F 4E 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D 2D A 0 0 0 0
+> ASCII: T h i s   m a y   h e l p .           D E B U G   S E C T I O N - - - - - - - - - - - - - - - - - - - - - -
+>
 > Extracted 0 characters
 > DEBUG SECTION ENDS----------------------
 > attack: keyword found but no printable data, try run attack again. If attack succeeded before, running it again will also rise this error message
 > ```
-
 
 The first run of `attack` usually lands on a page that only contains xv6's own helper strings, not the secret.
 
@@ -788,3 +787,581 @@ Running `attack` a second time typically pulls in the next freed page—the one 
 You can also design a more robust `attack` would keep scanning after the first marker and verify that the bytes that follow are printable. That avoids the double-run requirement while still exploiting the same allocator bug. Since you should know all the mechanism above beforehand, it's not really possible to consider all this stuff for the first version of code.
 
 Either way, the key insight is that the uninitialised `.rodata` page is recycled first, so you often need another allocation (or a smarter scan) before you reach the page where `secret` stored the user-supplied string.
+
+# Lab: Pagetable
+
+## Inspect a user-process page table
+
+> ORIGINAL INSTRUCTIONS
+>
+> To help you understand RISC-V page tables, your first task is to explain the page table for a user process.
+>
+> Run `make qemu` and run the user program `pgtbltest`. The `print_pgtbl` functions prints out the page-table entries for the first 10 and last 10 pages of the `pgtbltest` process using the pgpte system call that we added to xv6 for this lab. The output looks as follows:
+>
+> ```
+> va 0 pte 0x21FCF45B pa 0x87F3D000 perm 0x5B
+> va 1000 pte 0x21FCE85B pa 0x87F3A000 perm 0x5B
+> ...
+> va 0xFFFFD000 pte 0x0 pa 0x0 perm 0x0
+> va 0xFFFFE000 pte 0x21FD80C7 pa 0x87F60000 perm 0xC7
+> va 0xFFFFF000 pte 0x20001C4B pa 0x80007000 perm 0x4B
+> ```
+>
+> For every page table entry in the `print_pgtbl` output, explain what it logically contains and what its permission bits are. Figure 3.4 in the xv6 book might be helpful, although note that the figure might have a slightly different set of pages than process that's being inspected here. Note that xv6 doesn't place the virtual pages consecutively in physical memory.
+
+Flag information:
+
+```C
+#define PTE_V (1L << 0) // valid
+#define PTE_R (1L << 1)
+#define PTE_W (1L << 2)
+#define PTE_X (1L << 3)
+#define PTE_U (1L << 4) // user can access
+```
+
+Answer:
+
+### `va` low to high (0x0 - 0x9000)
+
+1. 0x0 and 0x1000
+
+- Logical Meaning: Text section, storing actual instructions and strings.
+- Permission: 0x5B - 00 0101 1011 (VR-XU)
+
+2. 0x2000
+
+- Logical Meaning: Data section, storing initialized global/static variables.
+- Permission: 0x17 - 00 0001 0111 (VRW-U)
+
+3. 0x3000
+
+- Logical Meaning: Guard page that user program cannot access. Prevent user stack overflow.
+- Permission: 0x7 - 00 0000 0111 (VRW--)
+
+4. 0x4000
+
+- Logical Meaning: User stack (1 page size).
+- Permission: 0xD7 - 00 1101 0111 (VRW-U)
+
+5. 0x5000 - 0x9000
+
+- Logical Meaning: Heap (unmapped memory, doesn't exist for now)
+- Permission: 0
+
+### `va` high to low (0x3FFFFFF000 - 0x3FFFFF6000)
+
+1. 0x3FFFFFF000
+
+- Logical Meaning: Trampoline (1 page size)
+- Permission: 0x4B - 00 0100 1011 (VR-X-)
+
+2. 0x3FFFFFE000
+
+- Logical Meaning: Trapframe (1 page size)
+- Permission: 0xC7 - 00 1100 0111 (VRW--)
+
+3. 0x3FFFFFD000 - 0x3FFFFF6000
+
+- Logical Meaning: Unused (unmapped memory, doesn't exist for now)
+- Permission: 0
+
+## Speed up system calls
+
+> ORIGINAL INSTRUCTIONS
+>
+> Some operating systems (e.g., Linux) speed up certain system calls by sharing data in a read-only region between userspace and the kernel. This eliminates the need for kernel crossings when performing these system calls. To help you learn how to insert mappings into a page table, your task is to implement this optimization for the `getpid()` system call in xv6.
+>
+> When each process is created, map one read-only page at `USYSCALL` (a virtual address defined in `memlayout.h`). At the start of this page, store a struct `usyscall` (also defined in `memlayout.h`), and initialize it to store the PID of the current process. For this lab, `ugetpid()` has been provided on the userspace side and will automatically use the `USYSCALL` mapping. You will receive full credit for this part of the lab if the `ugetpid` test case passes when running `pgtbltest`.
+>
+> Some hints:
+>
+> - Choose permission bits that allow userspace to only read the page.
+> - There are a few things that need to be done over the lifecycle of a new page. For inspiration, understand the trapframe handling in `kernel/proc.c`.
+>
+> Which other xv6 system call(s) could be made faster using this shared page? Explain how.
+
+### Overview
+
+Traditional system call will take the following procedure:
+
+```
+User Mode → Trap → Kernel Mode → Look up data → Return → User Mode
+```
+
+We need to optimize it using the shared space between kernel and user space, and user program can access it directly.
+
+```
+User Mode → Read from shared page → Continue
+```
+
+### Implementation Steps
+
+#### Step 1: Verify Structure Definitions
+
+**File: `kernel/memlayout.h`**
+
+Ensure these definitions exist:
+
+```c
+#define USYSCALL (TRAPFRAME - PGSIZE)
+
+struct usyscall {
+  int pid;  // Process ID
+};
+```
+
+The structure is simple: just contains the process ID.
+
+The memory layout of user process address space now should look like this:
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    VIRTUAL ADDRESS SPACE                    │
+│                         (0 - MAXVA)                         │
+├─────────────────────────────────────────────────────────────┤
+│  0xFFFFFFFFFFFFFFFF                                         │
+│         ▲                                                   │
+│         │                                                   │
+│         │  [Invalid - Unused]                               │
+│         │                                                   │
+│  0x0000004000000000 (MAXVA = 2^38 = 256 GB)                 │
+├─────────────────────────────────────────────────────────────┤
+│  0x0000003FFFFFF000  ┌─────────────────────────────────┐    │
+│                      │      TRAMPOLINE (4KB)           │    │
+│                      │  - Trap entry/exit code         │    │
+│                      │  - Permissions: R-X-- (kernel)  │    │
+│                      │  - PTE flags: 0x4b              │    │
+│                      │  - Shared across all processes  │    │
+│  0x0000003FFFFFE000  ├─────────────────────────────────┤    │
+│                      │      TRAPFRAME (4KB)            │    │
+│                      │  - Saved user registers         │    │
+│                      │  - Kernel stack pointer         │    │
+│                      │  - Permissions: RW--- (kernel)  │    │
+│                      │  - PTE flags: 0xc7              │    │
+│                      │  - Per-process                  │    │
+│  0x0000003FFFFFD000  ├─────────────────────────────────┤    │
+│                      │      USYSCALL (4KB)             │    │
+│                      │  - Shared syscall data (PID)    │    │
+│                      │  - Permissions: R---U(read-only)│    │
+│                      │  - PTE flags: 0x13              │    │
+│                      │  - Per-process                  │    │
+│  0x0000003FFFFFC000  └─────────────────────────────────┘    │
+│                            ...                              │
+└─────────────────────────────────────────────────────────────┘
+```
+
+`USYSCALL` is mapped just below `TRAPFRAME` in the virtual address space. Each process gets its own read-only page at this fixed virtual address
+
+#### Step 2: Add Field to Process Structure
+
+**File: `kernel/proc.h`**
+
+Add to the `struct proc` definition:
+
+```c
+struct proc {
+  struct spinlock lock;
+
+  // ... other fields ...
+
+  struct trapframe *trapframe;
+  struct usyscall *usyscall;    // ← Add this line
+
+  // ... other fields ...
+};
+```
+
+Each process needs a pointer to its own `usyscall` page.
+
+#### Step 3: Allocate and Initialize in allocproc()
+
+**File: `kernel/proc.c`**
+
+In the `allocproc()` function, after allocating the trapframe:
+
+```c
+static struct proc*
+allocproc(void)
+{
+  struct proc *p;
+
+  // ... existing code to find unused proc ...
+
+  p->pid = allocpid();
+  p->state = USED;
+
+  // Allocate a trapframe page.
+  if((p->trapframe = (struct trapframe *)kalloc()) == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+
+  // ========== ADD THIS SECTION ==========
+  // Allocate a usyscall page.
+  if((p->usyscall = (struct usyscall *)kalloc()) == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+
+  // Initialize pid in usyscall
+  p->usyscall->pid = p->pid;
+  // ========== END ADDITION ==========
+
+  // ... rest of allocproc ...
+}
+```
+
+1. `kalloc()` allocates a physical page (4096 bytes)
+2. Casts it to `struct usyscall*` pointer
+3. If allocation fails, calls `freeproc()` to clean up
+4. Stores the process's PID in the structure
+5. This physical page will be mapped into user address space
+
+#### Step 4: Map into User Page Table
+
+**File: `kernel/proc.c`**
+
+In the `proc_pagetable()` function, after mapping the trapframe:
+
+```c
+pagetable_t
+proc_pagetable(struct proc *p)
+{
+  pagetable_t pagetable;
+
+  // An empty page table.
+  pagetable = uvmcreate();
+  if(pagetable == 0)
+    return 0;
+
+  // map the trampoline code
+  if(mappages(pagetable, TRAMPOLINE, PGSIZE,
+              (uint64)trampoline, PTE_R | PTE_X) < 0){
+    uvmfree(pagetable, 0);
+    return 0;
+  }
+
+  // map the trapframe page
+  if(mappages(pagetable, TRAPFRAME, PGSIZE,
+              (uint64)(p->trapframe), PTE_R | PTE_W) < 0){
+    uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+    uvmfree(pagetable, 0);
+    return 0;
+  }
+
+  // ========== ADD THIS SECTION ==========
+  // map the usyscall page just below the trapframe page
+  if (mappages(pagetable, USYSCALL, PGSIZE,
+               (uint64)(p->usyscall), PTE_R | PTE_U) < 0){
+    uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+    uvmunmap(pagetable, TRAPFRAME, 1, 0);
+    uvmfree(pagetable, 0);
+    return 0;
+  }
+  // ========== END ADDITION ==========
+
+  return pagetable;
+}
+```
+
+**Permission Bits:**
+
+- `PTE_R` (Read): Allows reading from this page
+- `PTE_U` (User): User mode can access this page
+- **NO `PTE_W`**: Page is NOT writable (security!)
+
+This creates a **read-only** mapping for userspace.
+
+If mapping fails, we must:
+
+1. Unmap previously mapped pages (TRAMPOLINE, TRAPFRAME)
+2. Free the page table
+3. Return 0 to indicate failure
+
+#### Step 5: Free Resources Properly
+
+**File: `kernel/proc.c`**
+
+**In `freeproc()` function:**
+
+```c
+static void
+freeproc(struct proc *p)
+{
+  if(p->trapframe)
+    kfree((void*)p->trapframe);
+  p->trapframe = 0;
+
+  // ========== ADD THIS SECTION ==========
+  if(p->usyscall)
+    kfree((void*)p->usyscall);
+  p->usyscall = 0;
+  // ========== END ADDITION ==========
+
+  if(p->pagetable)
+    proc_freepagetable(p->pagetable, p->sz);
+
+  // ... rest of cleanup ...
+}
+```
+
+**In `proc_freepagetable()` function:**
+
+```c
+void
+proc_freepagetable(pagetable_t pagetable, uint64 sz)
+{
+  uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+  uvmunmap(pagetable, TRAPFRAME, 1, 0);
+  uvmunmap(pagetable, USYSCALL, 1, 0);  // ← Add this line
+  uvmfree(pagetable, sz);
+}
+```
+
+- `kfree()` in `freeproc()` frees the physical page
+- `uvmunmap()` in `proc_freepagetable()` removes the virtual mapping
+- Both are necessary to prevent memory leaks
+- Order matters: unmap before freeing the page table
+
+### In Userspace
+
+The userspace side (already provided in xv6) does:
+
+```c
+int ugetpid(void)
+{
+  struct usyscall *u = (struct usyscall *)USYSCALL;
+  return u->pid;
+}
+```
+
+It's just a direct memory read.
+
+## Print a page table
+
+> ORIGINAL INSTRUCTIONS
+>
+> To help you visualize RISC-V page tables, and perhaps to aid future debugging, your next task is to write a function that prints the contents of a page table.
+>
+> We added a system call `kpgtbl()`, which calls `vmprint()` in `vm.c`. It takes a `pagetable_t` argument, and your job is to print that pagetable in the format described below.
+> When you run `print_kpgtbl()` test, your implementation should print the following output:
+>
+> ```
+> page table 0x0000000087f22000
+>  ..0x0000000000000000: pte 0x0000000021fc7801 pa 0x0000000087f1e000
+>  .. ..0x0000000000000000: pte 0x0000000021fc7401 pa 0x0000000087f1d000
+>  .. .. ..0x0000000000000000: pte 0x0000000021fc7c5b pa 0x0000000087f1f000
+>  .. .. ..0x0000000000001000: pte 0x0000000021fc705b pa 0x0000000087f1c000
+>  .. .. ..0x0000000000002000: pte 0x0000000021fc6cd7 pa 0x0000000087f1b000
+>  .. .. ..0x0000000000003000: pte 0x0000000021fc6807 pa 0x0000000087f1a000
+>  .. .. ..0x0000000000004000: pte 0x0000000021fc64d7 pa 0x0000000087f19000
+>  ..0x0000003fc0000000: pte 0x0000000021fc8401 pa 0x0000000087f21000
+>  .. ..0x0000003fffe00000: pte 0x0000000021fc8001 pa 0x0000000087f20000
+>  .. .. ..0x0000003fffffd000: pte 0x0000000021fd4813 pa 0x0000000087f52000
+>  .. .. ..0x0000003fffffe000: pte 0x0000000021fd00c7 pa 0x0000000087f40000
+>  .. .. ..0x0000003ffffff000: pte 0x0000000020001c4b pa 0x0000000080007000
+> ```
+>
+> The first line displays the argument to `vmprint`. After that there is a line for each PTE, including PTEs that refer to page-table pages deeper in the tree. Each PTE line is indented by a number of " .." that indicates its depth in the tree. Each PTE line shows its virtual addresss, the `pte` bits, and the physical address extracted from the PTE. Don't print PTEs that are not valid. In the above example, the top-level page-table page has mappings for entries 0 and 255. The next level down for entry 0 has only index 0 mapped, and the bottom-level for that index 0 has a few entries mapped.
+>
+> Your code might emit different physical addresses than those shown above. The number of entries and the virtual addresses should be the same.
+>
+> Some hints:
+>
+> - Use the macros at the end of the file `kernel/riscv.h`.
+> - The function `freewalk` may be inspirational.
+> - Use `%p` in your `printf` calls to print out full 64-bit hex PTEs and addresses as shown in the example.
+> - For every leaf page in the `vmprint` output, explain what it logically contains and what its permission bits are, and how it relates to the output of the earlier `print_pgtbl()` exercise above. Figure 3.4 in the xv6 book might be helpful, although note that the figure might have a slightly different set of pages than the process that's being inspected here.
+
+### Overview
+
+Implement `vmprint()` to visualize the hierarchical structure of RISC-V page tables for debugging and learning.
+
+> **RISC-V Sv39 Page Tables**
+>
+> Three-Level Page Table Structure:
+>
+> ```
+> Virtual Address (39 bits used):
+> ┌─────────┬─────────┬─────────┬─────────────┐
+> │ L2 (9b) │ L1 (9b) │ L0 (9b) │ Offset(12b) │
+> └─────────┴─────────┴─────────┴─────────────┘
+>   38...30   29...21   20...12    11...0
+>
+> Each level: 512 entries (2^9)
+> Page size: 4096 bytes (2^12)
+> ```
+>
+> Page Table Entry (PTE) Format:
+>
+> ```
+> ┌──────────────────┬───────────┬──────┐
+> │ Physical Addr    │ Reserved  │ Flags│
+> │ (bits 53-10)     │ (bits 9-8)│(7-0) │
+> └──────────────────┴───────────┴──────┘
+> ```
+>
+> Flags (bits 0-7):
+>
+> - Bit 0: V (Valid)
+> - Bit 1: R (Read)
+> - Bit 2: W (Write)
+> - Bit 3: X (Execute)
+> - Bit 4: U (User accessible)
+> - Bit 5: G (Global)
+> - Bit 6: A (Accessed)
+> - Bit 7: D (Dirty)
+>
+> Identifying PTE Types:
+>
+> - **Non-leaf PTE**: V=1, R=W=X=0 → Points to next level page table
+> - **Leaf PTE**: V=1, at least one of R/W/X=1 → Points to physical page
+
+### Understanding the Output
+
+Sample output with annotations:
+
+```
+page table 0x0000000087f22000                        ← Root page table
+ ..0x0000000000000000: pte 0x21fc7801 pa 0x87f1e000 ← Level 2, entry 0
+ .. ..0x0000000000000000: pte 0x21fc7401 pa 0x87f1d000 ← Level 1, entry 0
+ .. .. ..0x0000000000000000: pte 0x21fc7c5b pa 0x87f1f000 ← Leaf: code
+ .. .. ..0x0000000000001000: pte 0x21fc705b pa 0x87f1c000 ← Leaf: code
+ .. .. ..0x0000000000002000: pte 0x21fc6cd7 pa 0x87f1b000 ← Leaf: data
+ .. .. ..0x0000000000003000: pte 0x21fc6807 pa 0x87f1a000 ← Leaf: data
+ ..0x0000003fc0000000: pte 0x21fc8401 pa 0x87f21000 ← Level 2, entry 255
+ .. ..0x0000003fffe00000: pte 0x21fc8001 pa 0x87f20000 ← Level 1, entry 511
+ .. .. ..0x0000003fffffd000: pte 0x21fd4813 pa 0x87f52000 ← Leaf: USYSCALL
+ .. .. ..0x0000003fffffe000: pte 0x21fd00c7 pa 0x87f40000 ← Leaf: TRAPFRAME
+ .. .. ..0x0000003ffffff000: pte 0x20001c4b pa 0x80007000 ← Leaf: TRAMPOLINE
+```
+
+### Implementation Steps
+
+#### Understanding the Required Macros
+
+**File: `kernel/riscv.h`**
+
+```c
+// Check if PTE is valid
+#define PTE_V (1L << 0)
+
+// Permission bits
+#define PTE_R (1L << 1)
+#define PTE_W (1L << 2)
+#define PTE_X (1L << 3)
+#define PTE_U (1L << 4)
+
+// Extract physical address from PTE
+#define PTE2PA(pte) (((pte) >> 10) << 12)
+
+// Extract all flag bits
+#define PTE_FLAGS(pte) ((pte) & 0x3FF)
+
+// Extract page table index for a level
+#define PXMASK          0x1FF // 9 bits
+#define PXSHIFT(level)  (PGSHIFT+(9*(level)))
+#define PX(level, va) ((((uint64) (va)) >> PXSHIFT(level)) & PXMASK)
+```
+
+#### Step 1: Implement Helper Function
+
+**File: `kernel/vm.c`**
+
+```c
+#if defined(LAB_PGTBL) || defined(SOL_MMAP) || defined(SOL_COW)
+void
+vmprint_helper(pagetable_t pagetable, int depth, uint64 va_base) {
+  // Iterate through all 512 entries in this page table
+  for (int i = 0; i < 512; i++){
+    pte_t pte = pagetable[i];
+
+    // Only process valid entries
+    if ((pte & PTE_V) != 0) {
+      // Print indentation: " .." for each level
+      for (int j = 0; j <= depth; j++){
+        printf(" ..");
+      }
+
+      // Calculate the virtual address for this PTE
+      // The formula: va_base | (index << shift_amount)
+      //
+      // shift_amount depends on depth:
+      // - depth 0 (Level 2): 12 + 9*2 = 30 bits
+      // - depth 1 (Level 1): 12 + 9*1 = 21 bits
+      // - depth 2 (Level 0): 12 + 9*0 = 12 bits
+      int shift = 12 + 9 * (2 - depth);
+      uint64 va = va_base | (i << shift);
+
+      // Print: VA, PTE value, Physical Address
+      printf("%p: pte %p pa %p\n",
+             (void *)va,
+             (void *)pte,
+             (void *)PTE2PA(pte));
+
+      // Determine if this is a non-leaf PTE
+      // Non-leaf: Valid but no R/W/X bits set
+      if ((pte & PTE_V) && ((pte & (PTE_R | PTE_W | PTE_X)) == 0)){
+        // This PTE points to another page table
+        // Recurse into it
+        pagetable_t child = (pagetable_t)PTE2PA(pte);
+        vmprint_helper(child, depth + 1, va);
+      }
+    }
+  }
+}
+```
+
+1. **Indentation Logic:**
+
+   ```c
+   for (int j = 0; j <= depth; j++){
+     printf(" ..");
+   }
+   ```
+
+   - Depth 0: " .." (one set)
+   - Depth 1: " .. .." (two sets)
+   - Depth 2: " .. .. .." (three sets)
+
+2. **Virtual Address Calculation:**
+
+   ```c
+   int shift = 12 + 9 * (2 - depth);
+   uint64 va = va_base | (i << shift);
+   ```
+
+   Example at depth 0 (Level 2), index 5:
+
+   - shift = 12 + 9\*2 = 30
+   - va = 0 | (5 << 30) = 0x0000000140000000
+
+   The base address accumulates as we descend:
+
+   - Level 2: Sets bits 30-38
+   - Level 1: Sets bits 21-29 (keeps Level 2 bits)
+   - Level 0: Sets bits 12-20 (keeps Level 2 & 1 bits)
+
+3. **Leaf vs Non-Leaf Detection:**
+   ```c
+   if ((pte & (PTE_R | PTE_W | PTE_X)) == 0)
+   ```
+   - If no permission bits set → non-leaf (points to page table)
+   - If any permission bit set → leaf (points to physical page)
+
+#### Step 2: Implement Main Function
+
+**File: `kernel/vm.c`**
+
+```c
+void
+vmprint(pagetable_t pagetable) {
+  printf("page table %p\n", pagetable);
+  vmprint_helper(pagetable, 0, 0);
+}
+#endif
+```
+
+Simple wrapper that prints the page table address and starts recursion.
