@@ -298,7 +298,7 @@ _entry:
 
 The instructions on the left side is the pseudo instruction to demonstrate what the code is supposed to do, and instructions on the right side is the disassembly and the exact instruction that CPU executes when running.
 
-> Go to [reference for RISC-V instructions](#referenceRISCVAssembly) if you are not familiar with the RISC-V assembly syntax.
+> Go to [reference for RISC-V instructions](#risc-v-assembly) if you are not familiar with the RISC-V assembly syntax.
 
 1. `la sp, stack0` is being separated into
 
