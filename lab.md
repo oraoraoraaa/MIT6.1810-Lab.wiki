@@ -16,7 +16,11 @@ The document links directly to the actual code of xv6. Make sure you are in the 
 
 - [Lab: Pagetable](#lab-pagetable)
 
-  -- []
+  -- [Inspect a user-process page table](#inspect-a-user-process-page-table)
+
+  -- [Speed up system calls](#speed-up-system-calls)
+
+  -- [Print a page table](#print-a-page-table)
 
 # Lab: System Call
 
