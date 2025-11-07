@@ -759,7 +759,7 @@ freemem:
     ret                  # Return to user code
 ```
 
-We can see that the load the immediate value `SYS_freemem` into the register `a7`. Then there should be a place to define system call numbers like `SYS_freemem`. In fact, they are defined in `/kernel/syscall.h`:
+We can see that the stub loads the immediate value `SYS_freemem` into register `a7`. The system call numbers like `SYS_freemem` are defined in `kernel/syscall.h`:
 
 ```C
 // System call numbers
@@ -806,23 +806,178 @@ We can see that the load the immediate value `SYS_freemem` into the register `a7
 
 ### THREE: Trap to Kernel (Context Switch)
 
-When `ecall` is executed:
+When `ecall` is executed, the CPU switches from user mode to supervisor (kernel) mode. This is where the **trampoline** and **trapframe** come into play.
 
-- The CPU switches from user mode to supervisor (kernel) mode.
-- The hardware saves the current state (PC, registers) in a `trapframe`.
+> **Trampoline and Trapframe**
+>
+> The **trampoline** is a special page of assembly code that serves as a bridge between user space and kernel space. It's located in `kernel/trampoline.S` and holds the following characteristics:
+>
+> 1. **Same Virtual Address Everywhere**: The trampoline is mapped at virtual address `TRAMPOLINE (0x3FFFFFF000)` in both every user process's page table and the kernel's page table. When transitioning from user to kernel mode, we need to switch page tables. The trampoline must be accessible at the same virtual address in both page tables so execution can continue seamlessly during the switch.
+>
+> 2. **Contains Two Main Functions**:
+>    - `uservec`: User → Kernel transition
+>    - `userret`: Kernel → User transition
+>
+> Its memory layout is defined in `kernel/memlayout.h`:
+>
+> ```C
+> // map the trampoline page to the highest address,
+> // in both user and kernel space.
+> #define TRAMPOLINE (MAXVA - PGSIZE)
+>
+> // TRAPFRAME is one page below the trampoline
+> #define TRAPFRAME (TRAMPOLINE - PGSIZE)
+> ```
+>
+> The **trapframe** is a data structure that stores the complete state of a user process when it traps into the kernel. The structure is defined in `kernel/proc.h`:
+>
+> ```C
+> // per-process data for the trap handling code in trampoline.S.
+> // sits in a page by itself just under the trampoline page in the
+> // user page table. not specially mapped in the kernel page table.
+> struct trapframe {
+>   /*   0 */ uint64 kernel_satp;   // kernel page table
+>   /*   8 */ uint64 kernel_sp;     // top of process's kernel stack
+>   /*  16 */ uint64 kernel_trap;   // usertrap()
+>   /*  24 */ uint64 epc;           // saved user program counter
+>   /*  32 */ uint64 kernel_hartid; // saved kernel tp
+>   /*  40 */ uint64 ra;
+>   /*  48 */ uint64 sp;
+>   /*  56 */ uint64 gp;
+>   /*  64 */ uint64 tp;
+>   /*  72 */ uint64 t0;
+>   /*  80 */ uint64 t1;
+>   /*  88 */ uint64 t2;
+>   /*  96 */ uint64 s0;
+>   /* 104 */ uint64 s1;
+>   /* 112 */ uint64 a0;            // System call return value goes here
+>   /* 120 */ uint64 a1;
+>   /* 128 */ uint64 a2;
+>   /* 136 */ uint64 a3;
+>   /* 144 */ uint64 a4;
+>   /* 152 */ uint64 a5;
+>   /* 160 */ uint64 a6;
+>   /* 168 */ uint64 a7;            // System call number
+>   /* 176 */ uint64 s2;
+>   /* 184 */ uint64 s3;
+>   /* 192 */ uint64 s4;
+>   /* 200 */ uint64 s5;
+>   /* 208 */ uint64 s6;
+>   /* 216 */ uint64 s7;
+>   /* 224 */ uint64 s8;
+>   /* 232 */ uint64 s9;
+>   /* 240 */ uint64 s10;
+>   /* 248 */ uint64 s11;
+>   /* 256 */ uint64 t3;
+>   /* 264 */ uint64 t4;
+>   /* 272 */ uint64 t5;
+>   /* 280 */ uint64 t6;
+> };
+> ```
+>
+> Trapframe has the following characteristics:
+>
+> - Each process has its own trapframe (different physical page for each process)
+> - Located at virtual address `TRAPFRAME (0x3FFFFFE000)` in every process
+> - Stores all 32 RISC-V registers plus kernel context information
+> - Permissions: `RW--` (kernel can read/write, user cannot access)
 
-### FOUR: Kernel Trap Handler
+**The Transition: User → Kernel (`uservec`)**
 
-The kernel’s trap handler (`usertrap()` in `trap.c`) is invoked:
+When `ecall` is executed, the CPU automatically jumps to the address stored in the `stvec` register, which points to `uservec` in `kernel/trampoline.S`:
 
-It checks if the trap was caused by a system call.
-It calls the `syscall()` function.
+```asm
+.globl uservec
+uservec:
+    # At this point:
+    # - CPU is in supervisor mode
+    # - Still using user page table!
+    # - Need to save all registers without clobbering them
 
-> We intentionally skipped the details here. You can check the source code on your own at `/kernel/trap.c`. `syscall()` is called in line 68 in function `usertrap()`. This step is general for all systemcall, which means we don't have to modify the file.
+    # Step 1: Save user a0 in sscratch (special register)
+    csrw sscratch, a0
 
-### FIVE: System Call Dispatcher
+    # Step 2: Load trapframe address into a0
+    # TRAPFRAME is at the same virtual address for all processes
+    li a0, TRAPFRAME
 
-The program now comes to function `syscall()` in `syscall.c`:
+    # Step 3: Save ALL user registers to trapframe
+    sd ra, 40(a0)
+    sd sp, 48(a0)
+    sd gp, 56(a0)
+    # ... (saves all 32 registers)
+    sd a7, 168(a0)    # This contains the system call number!
+    # ... (more registers)
+
+    # Step 4: Restore original a0 from sscratch and save it
+    csrr t0, sscratch
+    sd t0, 112(a0)
+
+    # Step 5: Load kernel context from trapframe
+    ld sp, 8(a0)      # Switch to kernel stack
+    ld tp, 32(a0)     # Load kernel hartid
+    ld t0, 16(a0)     # Load usertrap() address
+    ld t1, 0(a0)      # Load kernel page table (satp)
+
+    # Step 6: Switch to kernel page table
+    sfence.vma zero, zero  # Flush TLB
+    csrw satp, t1          # Install kernel page table
+    sfence.vma zero, zero  # Flush TLB again
+
+    # Step 7: Jump to usertrap() in kernel
+    jalr t0
+```
+
+**The Kernel Handler (usertrap)**
+
+After `uservec` completes, execution jumps to `usertrap()` in `kernel/trap.c`:
+
+```C
+uint64
+usertrap(void)
+{
+  int which_dev = 0;
+
+  // Verify we came from user mode
+  if((r_sstatus() & SSTATUS_SPP) != 0)
+    panic("usertrap: not from user mode");
+
+  // Point stvec to kernelvec for handling traps while in kernel
+  w_stvec((uint64)kernelvec);
+
+  struct proc *p = myproc();
+
+  // Save user program counter (where to return to)
+  p->trapframe->epc = r_sepc();
+
+  if(r_scause() == 8){
+    // System call detected!
+
+    if(killed(p))
+      kexit(-1);
+
+    // Move past the ecall instruction (4 bytes)
+    p->trapframe->epc += 4;
+
+    // Enable interrupts
+    intr_on();
+
+    // Call the system call dispatcher
+    syscall();
+  }
+  // ... handle other trap causes ...
+
+  // Return user page table satp value
+  uint64 satp = MAKE_SATP(p->pagetable);
+  return satp;
+}
+```
+
+### FOUR: System Call Dispatcher
+
+As detailed in the trampoline section above, `usertrap()` handles various types of traps (system calls, interrupts, exceptions). For system calls specifically, it calls the `syscall()` dispatcher function.
+
+The `syscall()` function in `syscall.c` acts as a dispatcher:
 
 ```C
 void
@@ -846,9 +1001,9 @@ syscall (void)
 }
 ```
 
-We can see that the system call number is read from register `a7`. The dispatcher uses this number to index into the `syscalls[]` array.
+The system call number is read from `trapframe->a7` (saved from register `a7`). The dispatcher uses this number to index into the `syscalls[]` array and invoke the corresponding kernel function.
 
-Lets take a closer look at `syscalls[]` array in `syscall.c`:
+The `syscalls[]` array in `syscall.c` maps system call numbers to their handler functions:
 
 ```C
 // An array mapping syscall numbers from syscall.h
@@ -867,11 +1022,11 @@ static uint64 (*syscalls[]) (void) = {
 
 > This is an array of function pointers. If you are not familiar with this, see [reference](#referenceArrayOfFunctionPointers).
 
-Note that `SYS_freemem` is an immediate number defined in `systemcall.h`, and `sys_freemem` is a function to be run.
+Note that `SYS_freemem` is a constant defined in `syscall.h`, and `sys_freemem` is the actual kernel function to be executed.
 
-### SIX: Kernel Function Executes
+### FIVE: Kernel Function Executes
 
-The kernel function (`sys_freemem` in `sysproc.c`) runs:
+The kernel function (`sys_freemem` in `sysproc.c`) executes:
 
 ```C
 uint64
@@ -881,33 +1036,77 @@ sys_freemem (void)
 }
 ```
 
-- It performs the privileged operation (e.g., calls `freemem()` in `kalloc.c` to count free memory, we will cover the implementation of this later in the solution below).
-- The result is returned and placed in register `a0` in the trapframe.
+This function performs the privileged operation (e.g., calls `freemem()` in `kalloc.c` to count free memory). The result is returned and stored in `p->trapframe->a0`.
 
-### SEVEN: Return to User Space
+### SIX: Return to User Space
 
-After executing and returning, the kernel restores the user process’s state from the trapframe, while the CPU switches back to user mode.
+As detailed in the trampoline section, the kernel returns to user space via `userret` in the trampoline, which:
 
-The return value is now in register `a0`, which the user program receives as the result of the system call.
+1. Switches back to the user page table
+2. Restores all user registers from the trapframe (including the return value in `a0`)
+3. Returns to user mode via `sret`
 
-A system call lets user programs request services from the kernel by trapping into supervisor mode, running privileged code, and returning results—all via a well-defined interface and context switch.
+```asm
+.globl userret
+userret:
+    # a0 contains user page table satp value
 
-### Summary Diagram
+    # Step 1: Switch to user page table
+    sfence.vma zero, zero
+    csrw satp, a0
+    sfence.vma zero, zero
+
+    # Step 2: Load trapframe address
+    li a0, TRAPFRAME
+
+    # Step 3: Restore all user registers from trapframe
+    ld ra, 40(a0)
+    ld sp, 48(a0)
+    # ... (restores all registers)
+    ld a7, 168(a0)
+    # ... (more registers)
+
+    # Step 4: Restore user a0 last
+    ld a0, 112(a0)
+
+    # Step 5: Return to user mode
+    # sret: returns to user mode and jumps to address in sepc
+    sret
+```
+
+**Note**: The system call's return value is stored in `p->trapframe->a0` by the kernel, which gets restored into register `a0` for the user program to receive.
+
+### Summary: Complete System Call Flow
 
 ```
-User program (freemem())
-   ↓
-System call stub (li a7, SYS_freemem; ecall)
-   ↓
-Trap to kernel (usertrap)
-   ↓
-syscall dispatcher (syscalls[SYS_freemem]())
-   ↓
-Kernel function (sys_freemem → freemem())
-   ↓
-Return value in a0
-   ↓
-User program receives result
+User Program (freemem())
+   ↓ (ecall with a7=SYS_freemem)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+TRAMPOLINE: uservec
+   • Save all registers → TRAPFRAME
+   • Load kernel stack, kernel satp
+   • Switch to kernel page table
+   • Jump to usertrap()
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+KERNEL: usertrap()
+   • Save PC to trapframe->epc
+   • Check if system call (scause == 8)
+   • Call syscall()
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+KERNEL: syscall()
+   • Read syscall# from trapframe->a7
+   • Call syscalls[num]()
+   • Store return value in trapframe->a0
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+KERNEL: usertrap() returns
+   • Return user satp
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+TRAMPOLINE: userret
+   • Switch to user page table
+   • Restore all registers ← TRAPFRAME
+   • sret (return to user mode)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+User Program (receives return value in a0)
 ```
 
 ### Example: Solution to Practice Problem
