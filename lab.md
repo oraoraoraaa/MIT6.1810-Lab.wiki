@@ -26,14 +26,13 @@ The document links directly to the actual code of xv6. Make sure you are in the 
 
 # Lab: System Call
 
-> **LAB: SYSTEM CALL**
->
-> ![ramenhokuto](https://github.com/user-attachments/assets/58f505bf-1bd7-4e16-bad4-d809a00f8914)
-> Location: ラーメン北斗（吹田本店）〒 565-0862 大阪府吹田市津雲台７丁目１
-
 ## Sandbox a Command
 
-> ORIGINAL INSTRUCTIONS
+> **SANDBOX A COMMAND**
+>
+> ![ramenhokuto](https://github.com/user-attachments/assets/58f505bf-1bd7-4e16-bad4-d809a00f8914)
+>
+> **ORIGINAL INSTRUCTIONS**
 >
 > In this assignment you will "sandbox" a process to restrict the system calls it can make. For example, one might sandbox a process to disallow opening files. You'll create a new `interpose` system call that will specify which system calls the kernel should reject from the calling process. `interpose` should take two arguments: an integer mask and a path. The mask's bits specify which system calls to reject. The second argument you will use in the next assignment and in this assignment it is always `"-"`. For example, in order for a process to prevent itself from using the open system call, it should call `interpose(1 << SYS_open, "-")`, where `SYS_open` is a syscall number from `kernel/syscall.h`. Your implementation should cause the mask to be inherited by children of fork, so that children inherit the parent's restrictions.
 >
@@ -221,6 +220,10 @@ And after the trap handler calling `syscall()`, it will run its own `prepare_ret
 
 ## Sandbox with allowed pathnames
 
+> **SANDBOX WITH ALLOWED PATHNAMES**
+>
+> ![dormroom](https://github.com/user-attachments/assets/d665d863-1bbb-48a6-8351-3c1acc6dfa47)
+>
 > **ORIGINAL INSTRUCTION**
 >
 > In this assignment you will extend the sandbox to allow masked open and exec system calls based on the pathname they use. The second argument of sys_interpose is the pathname allowed. If open or exec is masked but the pathname matches the allowed pathname, then these system calls should be allowed.
@@ -325,6 +328,10 @@ sys_interpose (void)
 
 ## Attack xv6
 
+> **ATTACK XV6**
+>
+> ![departurehall](https://github.com/user-attachments/assets/dbb06f52-1d89-4d62-92dd-b69374076919)
+>
 > **ORIGINAL INSTRUCTION**
 >
 > The xv6 kernel isolates user programs from each other and isolates the kernel from user programs. As you saw in the above assignments, an application cannot directly call a function in the kernel or in another user program; instead, interactions occur only through system calls. However, if there is a bug in the kernel's implementation of a system call, an attacker may be able to exploit that bug to break the isolation boundaries. To get a sense for how bugs can be exploited, we have introduced a bug into xv6 and your goal is to exploit that bug to steal a secret from another process.
@@ -794,11 +801,13 @@ Either way, the key insight is that the uninitialised `.rodata` page is recycled
 
 # Lab: Pagetable
 
-> **LAB: PAGETABLE** > ![taipei_xiangshan](https://github.com/user-attachments/assets/2a64d495-65f4-4ba2-94cc-e48db0e55e2f)
-
 ## Inspect a user-process page table
 
-> ORIGINAL INSTRUCTIONS
+> **INSPECT A USER-PROCESS PAGE TABLE**
+>
+> ![taipei_xiangshan](https://github.com/user-attachments/assets/2a64d495-65f4-4ba2-94cc-e48db0e55e2f)
+>
+> **ORIGINAL INSTRUCTIONS**
 >
 > To help you understand RISC-V page tables, your first task is to explain the page table for a user process.
 >
@@ -873,7 +882,11 @@ Answer:
 
 ## Speed up system calls
 
-> ORIGINAL INSTRUCTIONS
+> **SPEED UP SYSTEM CALLS**
+>
+> ![air china](https://github.com/user-attachments/assets/91ced0d9-dd29-403c-8386-964ed379f80d)
+>
+> **ORIGINAL INSTRUCTIONS**
 >
 > Some operating systems (e.g., Linux) speed up certain system calls by sharing data in a read-only region between userspace and the kernel. This eliminates the need for kernel crossings when performing these system calls. To help you learn how to insert mappings into a page table, your task is to implement this optimization for the `getpid()` system call in xv6.
 >
@@ -1147,7 +1160,11 @@ It's just a direct memory read.
 
 ## Print a page table
 
-> ORIGINAL INSTRUCTIONS
+> **PRINT A PAGE TABLE**
+>
+> ![fayuanqianlu](https://github.com/user-attachments/assets/2fa244a9-be37-4b22-bd38-144e0bfe4f1b)
+>
+> **ORIGINAL INSTRUCTIONS**
 >
 > To help you visualize RISC-V page tables, and perhaps to aid future debugging, your next task is to write a function that prints the contents of a page table.
 >
@@ -1374,7 +1391,11 @@ Simple wrapper that prints the page table address and starts recursion.
 
 ## Use superpages
 
-> ORIGINAL INSTRUCTIONS
+> **USE SUPERPAGES**
+>
+> ![bike uphill](https://github.com/user-attachments/assets/66b0ce9d-7f96-4457-8f44-aa0ffea956fb)
+>
+> **ORIGINAL INSTRUCTIONS**
 >
 > The RISC-V paging hardware supports two-megabyte pages as well as ordinary 4096-byte pages. The general idea of larger pages is called superpages, and (since RISC-V supports more than one size) 2M pages are called megapages. The operating system creates a superpage by setting the PTE_V and PTE_R bits in the level-1 PTE, and setting the physical page number to point to the start of a two-megabyte region of physical memory. This physical address must be two-mega-byte aligned (i.e., a multiple of two megabytes). You can read about this in the RISC-V privileged manual by searching for megapage and superpage; in particular, the top of page 112. Use of superpages decreases the amount of physical memory used by the page table, and can decrease misses in the TLB cache. For some programs this leads to large increases in performance.
 >
