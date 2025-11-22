@@ -26,9 +26,7 @@ The document links directly to the actual code of xv6. Make sure you are in the 
 
 # Lab: System Call
 
-> **SANDBOX A COMMAND**
->
-> Ramen is god!!
+> **LAB: SYSTEM CALL**
 >
 > ![ramenhokuto](https://github.com/user-attachments/assets/58f505bf-1bd7-4e16-bad4-d809a00f8914)
 > Location: ラーメン北斗（吹田本店）〒 565-0862 大阪府吹田市津雲台７丁目１
@@ -795,6 +793,8 @@ You can also design a more robust `attack` would keep scanning after the first m
 Either way, the key insight is that the uninitialised `.rodata` page is recycled first, so you often need another allocation (or a smarter scan) before you reach the page where `secret` stored the user-supplied string.
 
 # Lab: Pagetable
+
+> **LAB: PAGETABLE** > ![taipei_xiangshan](https://github.com/user-attachments/assets/2a64d495-65f4-4ba2-94cc-e48db0e55e2f)
 
 ## Inspect a user-process page table
 

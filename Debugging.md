@@ -5,17 +5,20 @@ This wiki page keeps a record of some useful debugging tricks and skills.
 # Table of Contents
 
 - [`gdb`](#gdb)
-    - [Useful GDB Commands for xv6 Debugging](#useful-gdb-commands-for-xv6-debugging)
-    - [Set up and Use `gdb` in Mac OS](#set-up-and-use-gdb-in-mac-os)
-        - [`riscv64-elf-gdb` Setup](#riscv64-elf-gdb-setup)
-        - [Connect to `qemu`](#connect-to-qemu)
-        - [Add a Breakpoint at User File](#add-a-breakpoint-at-user-file)
-    - [Common Debugging Scenarios](#common-debugging-scenarios)
-    - [Troubleshooting](#troubleshooting)
+  - [Useful GDB Commands for xv6 Debugging](#useful-gdb-commands-for-xv6-debugging)
+  - [Set up and Use `gdb` in Mac OS](#set-up-and-use-gdb-in-mac-os)
+    - [`riscv64-elf-gdb` Setup](#riscv64-elf-gdb-setup)
+    - [Connect to `qemu`](#connect-to-qemu)
+    - [Add a Breakpoint at User File](#add-a-breakpoint-at-user-file)
+  - [Common Debugging Scenarios](#common-debugging-scenarios)
 
 # `gdb`
 
 ## Useful GDB Commands for xv6 Debugging
+
+> **USEFUL GDB COMMANDS FOR XV6 DEBUGGING**
+>
+> ![supermarket](https://github.com/user-attachments/assets/71057134-e0f2-40a3-b7e1-ba3d40b2b588)
 
 - `info registers`: Show current register values
 - `x/10i $pc`: Examine 10 instructions starting from program counter
@@ -29,6 +32,10 @@ This wiki page keeps a record of some useful debugging tricks and skills.
 - `set $reg = value`: Set register value (useful for testing)
 
 ## Set up and Use `gdb` in Mac OS
+
+> **SET UP AND USE GDB IN MAC OS**
+>
+> ![kobe](https://github.com/user-attachments/assets/d9f312c0-2c2e-4345-b044-7eb15e52bb45)
 
 ### `riscv64-elf-gdb` Setup
 
@@ -67,17 +74,17 @@ source ~/.zshrc
 ```
 
 > **DIFFERENCES BETWEEN `gdb` AND `riscv64-elf-gdb`**
-> 
+>
 > The regular `gdb` is designed to debug programs for your host machine (in this case, macOS on ARM64 architecture). However, when working with MIT 6.1810 and xv6, you're debugging code that runs on the RISC-V architecture, which is a completely different instruction set.
-> 
+>
 > `riscv64-elf-gdb` is a cross-debugger specifically built to debug RISC-V 64-bit programs. It understands:
+>
 > - RISC-V assembly instructions
 > - RISC-V register names and conventions
 > - RISC-V memory layout and addressing
 > - ELF files compiled for RISC-V target
-> 
+>
 > Without the RISC-V-specific debugger, you wouldn't be able to properly inspect the state of your xv6 kernel or user programs running in the QEMU RISC-V emulator.
-
 
 ### Connect to `qemu`
 
@@ -88,7 +95,7 @@ Run `make qemu-gdb` in the xv6 project directory. This starts QEMU in debug mode
 In one terminal window:
 
 ```bash
-$ make qemu-gdb                                       
+$ make qemu-gdb
 *** Now run 'gdb' in another window.
 qemu-system-riscv64 -machine virt -bios none -kernel kernel/kernel -m 128M -smp 3 -nographic -global virtio-mmio.force-legacy=false -drive file=fs.img,if=none,format=raw,id=x0 -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0 -S -gdb tcp::25501
 ```
@@ -127,7 +134,7 @@ The target architecture is set to "riscv:rv64".
 warning: No executable has been specified and target does not support
 determining executable automatically.  Try using the "file" command.
 0x0000000000001000 in ?? ()
-(gdb) 
+(gdb)
 ```
 
 To load the kernel symbols for better debugging, run:
@@ -139,8 +146,9 @@ To load the kernel symbols for better debugging, run:
 This will load the kernel's symbol table, allowing you to set breakpoints using function names and see meaningful stack traces.
 
 > **WHAT IS A SYMBOL FILE?**
-> 
+>
 > A symbol file contains debugging information that maps between:
+>
 > - Source code (function names, variable names, line numbers)
 > - Memory addresses and assembly instructions
 > - Data types and structures
@@ -162,29 +170,31 @@ add symbol table from file "user/_attack" at
 Reading symbols from user/_attack...
 (gdb) b attack.c:24
 Breakpoint 1 at 0x3a: file user/attack.c, line 24.
-(gdb) 
+(gdb)
 ```
 
 The above example shows setting a breakpoint in the user program `user/attack.c` at line 24.
 
 > **UNDERSTANDING SYMBOL FILES AND ADDRESS SPACE**
-> 
+>
 > **Again, what is a symbol file?**
-> 
+>
 > A symbol file contains debugging information that maps between:
+>
 > - Source code (function names, variable names, line numbers)
 > - Memory addresses and assembly instructions
 > - Data types and structures
-> 
+>
 > When you compile with the `-g` flag (which xv6 does), this debugging information is embedded in the executable file.
-> 
+>
 > **What does `add-symbol-file user/_attack 0x0` mean?**
-> 
+>
 > - `add-symbol-file`: GDB command to load additional debugging symbols
 > - `user/_attack`: The compiled user program containing debug symbols
 > - `0x0`: The base address where symbols should be loaded
-> 
+>
 > The `0x0` address is used because:
+>
 > 1. User programs in xv6 are designed to run starting from virtual address 0
 > 2. The actual virtual-to-physical mapping is handled by the kernel's memory management
 > 3. GDB uses this base address to calculate relative offsets for symbols
@@ -212,16 +222,22 @@ The above example shows setting a breakpoint in the user program `user/attack.c`
 
 ## Common Debugging Scenarios
 
+> **COMMON DEBUGGING SCENARIOS**
+>
+> ![eggrice](https://github.com/user-attachments/assets/caab2f6d-e231-4915-a4eb-abf66288e06f)
+
 ### Debugging Kernel Panics
 
 When the kernel panics, GDB will stop execution. You can:
 
 1. Check the backtrace to see the call stack:
+
    ```bash
    (gdb) bt
    ```
 
 2. Examine the registers at the time of panic:
+
    ```bash
    (gdb) info registers
    ```
@@ -236,11 +252,13 @@ When the kernel panics, GDB will stop execution. You can:
 To debug system calls:
 
 1. Set a breakpoint at the system call entry point:
+
    ```bash
    (gdb) b syscall
    ```
 
 2. Continue until you hit the breakpoint:
+
    ```bash
    (gdb) c
    ```
@@ -255,11 +273,13 @@ To debug system calls:
 For memory-related bugs:
 
 1. Check page table entries:
+
    ```bash
    (gdb) print/x *((pte_t*)0x...)
    ```
 
 2. Examine memory contents:
+
    ```bash
    (gdb) x/16wx 0x80000000  # Examine 16 words in hex
    (gdb) x/32c 0x80001000   # Examine 32 characters
@@ -269,31 +289,3 @@ For memory-related bugs:
    ```bash
    (gdb) watch *0x80000000
    ```
-
-## Troubleshooting
-
-### Common Issues and Solutions
-
-**Problem**: `gdb` connection fails with "Connection refused"
-- **Solution**: Make sure QEMU is running with `make qemu-gdb` and the port (usually 25501) is correct
-
-**Problem**: Cannot set breakpoints in user programs
-- **Solution**: Make sure you've loaded the user program symbols with `add-symbol-file`
-
-**Problem**: Breakpoints are not hit in user space
-- **Solution**: User programs need to be actually executed. Try running the program in QEMU first, then the breakpoint should trigger
-
-**Problem**: GDB shows `??` for function names
-- **Solution**: Load the appropriate symbol file (`file kernel/kernel` for kernel code, `add-symbol-file user/_program 0x0` for user code)
-
-**Problem**: `riscv64-elf-gdb` command not found
-- **Solution**: Check if the binary is installed and the path is correctly set in your shell configuration
-
-### Alternative Debugging Methods
-
-If GDB is not working or you need quick debugging:
-
-1. **Printf debugging**: Add `printf()` statements in your code
-2. **Kernel panic messages**: xv6 will print useful information when panicking
-3. **QEMU monitor**: Press `Ctrl+A` then `C` to access QEMU monitor for low-level debugging
-4. **Static analysis**: Use tools like `cppcheck` or compiler warnings to catch issues early

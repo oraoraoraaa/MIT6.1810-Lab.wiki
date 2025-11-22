@@ -35,10 +35,6 @@ The document will try to explore and explain the original `xv6-OS` code in great
 
 > **FILE SYSTEM**
 >
-> "Bad programmers worry about the code. Good programmers worry about data structures and their relationships."
->
-> Linus Torvalds
->
 > ![fujishirodai](https://github.com/user-attachments/assets/8c82c442-84b8-4275-9271-3a18222a48d3)
 
 `xv6` uses a simple file system with the following components:
@@ -222,8 +218,6 @@ In summary, the file descriptor is the key that connects a user's request to the
 ## Boot Sequence
 
 > **BOOT SEQUENCE**
->
-> Isn't it just amazing to see how the electrons become interactive?
 >
 > ![40mPalbum](https://github.com/user-attachments/assets/052cf9ab-312a-48f7-8fb2-174c9f8fb9e5)
 
@@ -704,8 +698,6 @@ Now the system has successfully booted, and the `shell` is running as the child 
 ## Systemcall Procedure
 
 > **SYSTEMCALL PRODEDURE**
->
-> See everyone as enemy. That's the moral of the kernel.
 >
 > ![nekomiku](https://github.com/user-attachments/assets/6704ec4f-5eee-405e-b62b-a154f1a5f16d)
 
@@ -1305,6 +1297,10 @@ Don't forget to add this to `Makefile` to include it in the compilation.
 
 ## Fundamental Concept
 
+> **FUNDAMENTAL CONCEPT**
+>
+> ![luroufan](https://github.com/user-attachments/assets/10a3d60b-3ec7-4fbf-96fb-1c91fe9a8e8f)
+
 The following image explains the relations between all fundamental ideas.
 
 ![WIKIC3physicalMemory](https://github.com/user-attachments/assets/97244354-58b4-4987-9463-cc691a36f179)
@@ -1362,6 +1358,10 @@ The overview of the translating process from virtual memory to physical memory i
 The Translation Lookaside Buffer (TLB) is a small, fast cache in the CPU that stores recent translations from virtual addresses to physical addresses. When a program accesses memory, the CPU first checks the TLB for the address translation. If the translation is found (a "TLB hit"), memory access is fast. If not (a "TLB miss"), the CPU must look up the translation in the page table, which is slower. The TLB helps speed up virtual memory address translation by avoiding frequent page table lookups.
 
 ## Part of `vm.c` Explanation
+
+> **PART OF VM.C EXPLANAION**
+>
+> ![countryside_taxi](https://github.com/user-attachments/assets/66866eb7-0b25-45ca-9e1d-5fa774adb9ae)
 
 `vm.c` contains functions that implement virtual memory routines, including kernel page table creation, user page table management, mapping/unmapping pages, copying between user/kernel, lazy allocation (vmfault), and freeing page tables. It assumes Sv39 3‑level RISC‑V page tables (levels 2,1,0 with 9-bit indices each).
 
@@ -1826,6 +1826,10 @@ w_satp(uint64 x)
 
 ## `kalloc.c` Explanation
 
+> **KALLOC.C EXPLANATION**
+>
+> ![rain](https://github.com/user-attachments/assets/eca9e17d-f93b-44b2-badf-82e84d3e55d1)
+
 ### Global Variables
 
 ```C
@@ -1968,8 +1972,6 @@ kalloc(void)
 ## System Calls Arguments
 
 > **SYSTEM CALLS ARGUMENTS**
->
-> Operating systems are not abstract theories; they are living, breathing pieces of software.
 >
 > ![shiroiyuki](https://github.com/user-attachments/assets/acf10804-4155-46cc-9894-4f1ac3c4e08f)
 
@@ -2233,8 +2235,6 @@ This means that once copyinstr has the physical address (`pa0`), it can safely c
 
 > **RISC-V ASSEMBLY**
 >
-> You need to down to the assembly if you are serious...
->
 > ![mikufromup](https://github.com/user-attachments/assets/23b9780f-37dc-4c0c-99a8-6f16c3a1ecae)
 
 ### Basic Syntax
@@ -2279,8 +2279,6 @@ Therefore, `a0` now holds the value of `0x1000`.
 ## Array of Function Pointers
 
 > **ARRAY OF FUNCTION POINTERS**
->
-> Wait, an array for pointers? And the pointer points to function?
 >
 > ![teachingmiku](https://github.com/user-attachments/assets/99c46fe5-eb5b-407f-8b45-2d183b42474e)
 
