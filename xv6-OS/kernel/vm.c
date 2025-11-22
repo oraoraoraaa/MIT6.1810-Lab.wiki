@@ -488,6 +488,9 @@ uvmunmap (pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
   //         debug_counter_superpg, debug_counter_pg);
 }
 
+// Allocate and map a superpage. spgstart is the starting
+// virtual address of the superpage.
+// Returns -1 if failed and 0 if succeeded.
 int
 uvmalloc_super (pagetable_t pagetable, uint64 spgstart, int xperm)
 {

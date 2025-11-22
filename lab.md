@@ -22,6 +22,8 @@ The document links directly to the actual code of xv6. Make sure you are in the 
 
   -- [Print a page table](#print-a-page-table)
 
+  -- [Use superpages](#use-superpages)
+
 # Lab: System Call
 
 > **SANDBOX A COMMAND**
@@ -1369,3 +1371,644 @@ vmprint(pagetable_t pagetable) {
 ```
 
 Simple wrapper that prints the page table address and starts recursion.
+
+## Use superpages
+
+> ORIGINAL INSTRUCTIONS
+>
+> The RISC-V paging hardware supports two-megabyte pages as well as ordinary 4096-byte pages. The general idea of larger pages is called superpages, and (since RISC-V supports more than one size) 2M pages are called megapages. The operating system creates a superpage by setting the PTE_V and PTE_R bits in the level-1 PTE, and setting the physical page number to point to the start of a two-megabyte region of physical memory. This physical address must be two-mega-byte aligned (i.e., a multiple of two megabytes). You can read about this in the RISC-V privileged manual by searching for megapage and superpage; in particular, the top of page 112. Use of superpages decreases the amount of physical memory used by the page table, and can decrease misses in the TLB cache. For some programs this leads to large increases in performance.
+>
+> Your job is to modify the xv6 kernel to use superpages. In particular, if a user program calls sbrk() with a size of 2 megabytes or more, and the newly created address range includes one or more areas that are two-megabyte-aligned and at least two megabytes in size, the kernel should use a single superpage (instead of hundreds of ordinary pages). You will receive full credit for this part of the lab if the superpg_fork and superpg_free test cases pass when running pgtbltest.
+>
+> Some hints:
+>
+> - Read superpg_fork and superpg_free in user/pgtbltest.c.
+> - A good place to start is sys_sbrk in kernel/sysproc.c, which is invoked by the sbrk system call. Follow the code path to the growproc function that eagerly allocates memory for sbrk.
+> - Your kernel will need to be able to allocate and free two-megabyte regions. Modify kalloc.c to set aside a few two-megabyte areas of physical memory, and create superalloc() and superfree() functions. You'll only need a handful of two-megabyte chunks of memory.
+> - Superpages must be allocated when a process with superpages forks, and freed when it exits; you'll need to modify uvmcopy() and uvmunmap().
+> - When sbrk frees a superpage partially (e.g., freeing the last 4096 bytes of a superpage), you will need to "demote" a super page into regular pages.
+>
+> Real operating systems dynamically promote a collection of pages to a superpage. The following reference explains why that is a good idea and what is hard in a more serious design: [Juan Navarro, Sitaram Iyer, Peter Druschel, and Alan Cox. Practical, transparent operating system support for superpages. SIGOPS Oper. Syst. Rev., 36(SI):89-104, December 2002](https://www.usenix.org/conference/osdi-02/practical-transparent-operating-system-support-superpages). This reference summarizes superpage-implementations for different OSes: [A comprehensive analysis of superpage management mechanism and policies](https://www.usenix.org/conference/atc20/presentation/zhu-weixi).
+
+### Overview
+
+The following picture shows the detailed implementation of superpages in xv6.
+
+![WIKILabPgtblSuperpageImplementation](https://github.com/user-attachments/assets/4bfb0ad8-3399-4418-bf10-40d381d5dc07)
+
+To use a superpage for a virtual address, we set the level-1 pte to directly hold the value of the physical address of 2MB memory chunk.
+
+The risc-v hardware will take all bits left in the virtual address as offset when encountering a leaf pte. The leaf pte have `PTE_V` and `PTE_R` set.
+
+`user/pgtbltest.c` has two tests seperately for superpage fork and superpage free. They both call `sbrk()` to increase or decrease the heap size.
+
+> `sbrk()`
+>
+> `sbrk()` is a system call that stands for "space increment after program break" or "system break", although it is most commonly associated with the term "space increment". It is used to dynamically adjust the size of a program's data segment, also known as the heap, by changing its "break" value by a specified amount.
+
+`sbrk()` will trigger `sys_sbrk()` in `kernel/sysproc.c`, then into `growproc()` in `kernel/proc.c`, and finally into `uvmalloc()` or `uvmdealloc()` in `kernel/kalloc.c`.
+
+Therefore, we should mainly modify `uvmalloc()` and `uvmdealloc()` to implement the allocation and freeing of superpages.
+
+### Implementation Steps
+
+#### Step 1: Reserve Space for Superpages in Physical Memory
+
+We need to set aside some memory for superpages. Viewing the physical memory as a topdown chunk with high address on the top, we can define the region of superpages just below `PHYSTOP`.
+
+`SUPERSTART` is defined in `memlayout.h:45`:
+
+```C
+// the kernel expects there to be RAM
+// for use by the kernel and user pages
+// from physical address 0x80000000 to PHYSTOP.
+#define KERNBASE 0x80000000L
+#define PHYSTOP (KERNBASE + 128 * 1024 * 1024)
+#define SUPERSTART (PHYSTOP - 30 * 1024 * 1024)
+```
+
+#### Step 2: Define a New Data Structure for Superpages
+
+Similar to regular pages, use a singly linked list to represent superpages.
+
+In `kernel/kalloc.c`:
+
+```C
+struct run_super
+{
+  struct run_super *next;
+};
+
+struct
+{
+  struct spinlock lock;
+  struct run_super *freelist;
+} kmem_super;
+```
+
+- `run_super` is a singly linked list, storing a pointer to the next superpage.
+- `kmem_super` is a struct to manage free superpages. `freelist` points to the first superpage among all free superpages.
+
+#### Step 3: Initialize Superpages
+
+In `kalloc.c`, when initializing the allocator, we would need to initialize the superpages also.
+
+```C
+void
+kinit ()
+{
+  initlock (&kmem.lock, "kmem");
+  initlock (&kmem_super.lock, "kmem_super");
+  freerange (end, (void *)(SUPERSTART - PGSIZE));
+  freerange_super ((void *)SUPERSTART, (void *)PHYSTOP);
+}
+
+/* Existing code ... */
+
+void
+freerange_super (void *pa_start, void *pa_end)
+{
+  char *p;
+  // int debug_counter = 0;
+  p = (char *)SUPERPGROUNDUP ((uint64)pa_start);
+  for (; p + SUPERPGSIZE <= (char *)pa_end; p += SUPERPGSIZE)
+    {
+      kfree_super (p);
+      // debug_counter++;
+    }
+  // printf ("DEBUG: kalloc.c:freerange_super(): %d superpage(s) from pa %p to
+  // "
+  //         "%p successfully added to "
+  //         "freelist.\n",
+  //         debug_counter, pa_start, pa_end);
+}
+
+/* Existing code ... */
+
+// Free the superpage of physical memory pointed at by pa,
+// which normally should have been returned by a
+// call to kalloc_super().  (The exception is when
+// initializing the allocator; see kinit above.)
+void
+kfree_super (void *pa)
+{
+  struct run_super *rs;
+
+  if (((uint64)pa % SUPERPGSIZE) != 0 || (uint64)pa < SUPERSTART
+      || (uint64)pa >= PHYSTOP)
+    panic ("kfree");
+
+  // Fill with junk to catch dangling refs.
+  memset (pa, 2, SUPERPGSIZE);
+
+  rs = (struct run_super *)pa;
+
+  acquire (&kmem_super.lock);
+  rs->next = kmem_super.freelist;
+  kmem_super.freelist = rs;
+  release (&kmem_super.lock);
+}
+```
+
+- `freerange()` is to free a range of physical memory from `pa_start` to `pa_end`, and add the freed pages into the singly linked list.
+- `kfree()` is to wipe out the page starting from `pa` and add the freed page to the singly linked list. The following graph shows how it will work in a clear way.
+
+![WIKILabPgtblKfree](https://github.com/user-attachments/assets/da1b6932-495a-46a3-b098-e6d0c7bae6f6)
+
+`freerange_super()` and `kfree_super()` hold the exactly same logic as their regular page counterparts, but only change the regular page to the superpage.
+
+#### Step 4: Implement Allocation of Superpages
+
+In `kalloc.c`, we implement the `kalloc_super()` as the exact logic as `kalloc()`.
+
+```C
+// Allocate one 2-MB page of physical memory.
+// Returns a pointer that the kernel can use.
+// Returns 0 if the memory cannot be allocated.
+void *
+kalloc_super (void)
+{
+  struct run_super *rs;
+
+  acquire (&kmem_super.lock);
+  rs = kmem_super.freelist;
+  if (rs)
+    kmem_super.freelist = rs->next;
+  release (&kmem_super.lock);
+
+  if (rs)
+    memset ((char *)rs, 6, SUPERPGSIZE);
+  return (void *)rs;
+}
+```
+
+#### Step 5: Determine When to Use Superpages
+
+As we mentioned before, we should firstly modify `uvmalloc()` in `kernel/vm.c` to determine whether or not to use a superpage when it's assigned with the job to allocate and map more pages.
+
+```C
+// Allocate PTEs and physical memory to grow process from oldsz to
+// newsz, which need not be page aligned.  Returns new size or 0 on error.
+uint64
+uvmalloc (pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
+{
+  // printf ("DEBUG: vm.c:uvmalloc(): pid %d requiring %p to %p, sz %ld.\n",
+  //         myproc ()->pid, (void *)oldsz, (void *)newsz, (newsz - oldsz));
+
+  char *mem;
+  uint64 a;
+  int sz;
+  // int debug_counter_superpg = 0;
+  // int debug_counter_pg = 0;
+
+  if (newsz < oldsz)
+    return oldsz;
+
+  oldsz = PGROUNDUP (oldsz);
+
+  for (a = oldsz; a < newsz; a += sz)
+    {
+      // if va aligned and required mem >= superpage size, allocate a superpage
+      if (((a % SUPERPGSIZE) == 0) && ((newsz - a) >= SUPERPGSIZE))
+        {
+          if (uvmalloc_super (pagetable, a, xperm) != 0)
+            {
+              uvmdealloc (pagetable, a, oldsz);
+              return 0;
+            }
+          sz = SUPERPGSIZE;
+
+          // debug_counter_superpg++;
+          continue;
+        }
+
+      // allocate normal page
+      sz = PGSIZE;
+      mem = kalloc ();
+      if (mem == 0)
+        {
+          uvmdealloc (pagetable, a, oldsz);
+          return 0;
+        }
+#ifndef LAB_SYSCALL
+      memset (mem, 0, sz);
+#endif
+      if (mappages (pagetable, a, sz, (uint64)mem, PTE_R | PTE_U | xperm) != 0)
+        {
+          kfree (mem);
+          uvmdealloc (pagetable, a, oldsz);
+          return 0;
+        }
+      // debug_counter_pg++;
+    }
+
+  // printf ("DEBUG: vm.c:uvmalloc(): Allocation and map complete! %d "
+  //         "superpage(s) and %d regular page(s) are allocated.\n",
+  //         debug_counter_superpg, debug_counter_pg);
+
+  return newsz;
+}
+```
+
+`uvmalloc()` will take the page table of current process `pagetable`, size before grow `oldsz`, size after grow `newsz` and permission bits of ptes `xperm` as arguments. It will iterate from `oldsz` to `newsz` with a step size of `PGSIZE` to allocate new pages to the current iterating virtual address `a`.
+
+When:
+
+1. `a` is aligned to `SUPERPGSIZE`
+2. Remaining required memory >= `SUPERPGSIZE`
+
+`uvmalloc()` will pass `pagetable` and `a` to `uvmalloc_super()` to allocate a superpage for `a` and map it. If failed, deallocate what has been done so far and return `0`.
+
+#### Step 6: Implement Allocation and Mapping of Superpages
+
+`uvmalloc_super()` will try to allocate a superpage and map the physical address of it with the virtual memory.
+
+```C
+// Allocate and map a superpage. spgstart is the starting
+// virtual address of the superpage.
+// Returns -1 if failed and 0 if succeeded.
+int
+uvmalloc_super (pagetable_t pagetable, uint64 spgstart, int xperm)
+{
+  // printf ("DEBUG: vm.c:uvmalloc_super(): superpage allocation for pid "
+  //         "%d triggered at va %p\n",
+  //         myproc ()->pid, (void *)spgstart);
+
+  char *mem;
+
+  if ((mem = kalloc_super ()) == 0)
+    return -1;
+
+  // printf ("DEBUG: vm.c:uvmalloc_super(): allocation success at physmem %p, "
+  //         "number %d superpage from top.\n",
+  //         (void *)mem, (int)(PHYSTOP - (uint64)mem) / SUPERPGSIZE);
+
+  memset (mem, 0, SUPERPGSIZE);
+
+  if (mappages_super (pagetable, spgstart, SUPERPGSIZE, (uint64)mem,
+                      PTE_R | PTE_U | xperm)
+      != 0)
+    {
+      kfree_super (mem);
+      return -1;
+    }
+
+  return 0;
+}
+```
+
+`mappages_super()` will try to map passed virtual address `va` with the physical address of newly allocated superpage `pa`.
+
+```C
+// Create PTEs for virtual addresses starting at va that refer to
+// physical addresses starting at pa.
+// va and size MUST be superpage-aligned.
+// Returns 0 on success, -1 if walk_super() couldn't
+// allocate a needed page-table page.
+int
+mappages_super (pagetable_t pagetable, uint64 va, uint64 size, uint64 pa,
+                int perm)
+{
+  uint64 a, last;
+  pte_t *pte_l1;
+
+  if ((va % SUPERPGSIZE) != 0)
+    panic ("mappages_super: va not aligned");
+
+  if ((size % SUPERPGSIZE) != 0)
+    panic ("mappages_super: size not aligned");
+
+  if (size == 0)
+    panic ("mappages_super: size");
+
+  a = va;
+  last = va + size - SUPERPGSIZE;
+  for (;;)
+    {
+      if (a > last)
+        break;
+      if ((pte_l1 = walk_super (pagetable, va, 1)) == 0)
+        return -1;
+      if (*pte_l1 & PTE_V)
+        panic ("mappages_super: remap");
+
+      *pte_l1 = PA2PTE (pa) | perm | PTE_V | PTE_R;
+
+      // printf (
+      //     "DEBUG: vm.c:mappages_super(): Map between va %p and pa %p
+      //     success! " "Level 1 pte address: %p, flag 0x%lx\n", (void *)a,
+      //     (void *)pa, (void *)pte_l1, PTE_FLAGS (*pte_l1));
+
+      a += SUPERPGSIZE;
+      pa += SUPERPGSIZE;
+    }
+  return 0;
+}
+```
+
+`walk_super()` will return the level-1 pte address of corresponding `va`. It will try to allocate a new level-2 pte if mapping of `va` doesn't exist.
+
+```C
+// Return the address of the LEVEL 1 PTE in pagetable_l2
+// that corresponds to virtual address va.  If alloc!=0,
+// create required l2 page-table pages.
+//
+// A 64-bit virtual address is split into 4 fields:
+//   39..63 -- must be zero.
+//   30..38 -- 9 bits of level-2 index.
+//   21..29 -- 9 bits of level-1 index.
+//   0..20 -- 21 bits of offset in 2MB memory chunk.
+pte_t *
+walk_super (pagetable_t pagetable_l2, uint64 va, int alloc)
+{
+  if (va >= MAXVA)
+    panic ("walk_super");
+
+  pagetable_t pagetable_l1;
+
+  pte_t *pte_l2 = &pagetable_l2[PX (2, va)];
+  if (*pte_l2 & PTE_V)
+    {
+      pagetable_l1 = (pagetable_t)PTE2PA (*pte_l2);
+    }
+  else
+    {
+      if (!alloc || (pagetable_l1 = (pde_t *)kalloc ()) == 0)
+        return 0;
+      memset (pagetable_l1, 0, PGSIZE);
+      *pte_l2 = PA2PTE (pagetable_l1) | PTE_V;
+    }
+
+  return &pagetable_l1[PX (1, va)];
+}
+```
+
+#### Step 7: Implement Pagetable Copying when Forking
+
+When the parent fork a child process, it will call `uvmcopy()` to copy the parent's pagetable to the child's pagetable. We have to implement the copying of superpages in it.
+
+```C
+// Given a parent process's page table, copy
+// its memory into a child's page table.
+// Copies both the page table and the
+// physical memory.
+// returns 0 on success, -1 on failure.
+// frees any allocated pages on failure.
+int
+uvmcopy (pagetable_t old, pagetable_t new, uint64 sz)
+{
+  // printf ("DEBUG: vm.c:uvmcopy(): pid %d copying pagetable from pa %p to %p,
+  // "
+  //         "proc size %ld, passed sz %ld\n",
+  //         myproc ()->pid, (void *)old, (void *)new, myproc ()->sz, sz);
+
+  // int debug_counter_superpg = 0;
+  // int debug_counter_pg = 0;
+
+  pte_t *pte;
+  uint64 pa, i;
+  uint flags;
+  char *mem;
+  int szinc = PGSIZE;
+
+  for (i = 0; i < sz; i += szinc)
+    {
+      // check if current va is mapped to a superpage
+      if (is_superpage (old, i))
+        {
+          pte = walk_super (old, i, 0);
+
+          szinc = SUPERPGSIZE;
+          pa = PTE2PA (*pte);
+          flags = PTE_FLAGS (*pte);
+          if ((mem = kalloc_super ()) == 0)
+            goto err;
+          memmove (mem, (char *)pa, SUPERPGSIZE);
+          if (mappages_super (new, i, SUPERPGSIZE, (uint64)mem, flags) != 0)
+            {
+              kfree_super (mem);
+              goto err;
+            }
+          // debug_counter_superpg++;
+          continue;
+        }
+
+      // regular page copy
+      if ((pte = walk (old, i, 0)) == 0)
+        continue;
+      if ((*pte & PTE_V) == 0)
+        {
+          continue;
+        }
+      szinc = PGSIZE;
+      pa = PTE2PA (*pte);
+      flags = PTE_FLAGS (*pte);
+      if ((mem = kalloc ()) == 0)
+        goto err;
+      memmove (mem, (char *)pa, PGSIZE);
+      if (mappages (new, i, PGSIZE, (uint64)mem, flags) != 0)
+        {
+          kfree (mem);
+          goto err;
+        }
+      // debug_counter_pg++;
+    }
+
+  // printf ("DEBUG: vm.c:uvmcopy(): Success! Copied %d superpage(s) and %d "
+  //         "regular page(s) to new pagetable.\n",
+  //         debug_counter_superpg, debug_counter_pg);
+  return 0;
+
+err:
+  uvmunmap (new, 0, i / PGSIZE, 1);
+  return -1;
+}
+```
+
+Everytime it copys a page to the new page table, it will check if current virtual address `i` is mapped to a superpage by calling `is_superpage()`. If so, do the superpage copying logic.
+
+```C
+// Judge if a given va at pagetable is mapped to a superpage.
+// L1 PTE would have PTE_R and PTE_V set if points to a superpage.
+// Return 1 if va is mapped to a superpage.
+// Return 0 if va is mapped to a regular page or mapping doesn't exist.
+int
+is_superpage (pagetable_t pagetable, uint64 va)
+{
+  pte_t *pte_l1;
+  if ((pte_l1 = walk_super (pagetable, va, 0)) == 0)
+    return 0;
+
+  if ((*pte_l1 & PTE_V) && (*pte_l1 & PTE_R))
+    return 1;
+  return 0;
+}
+```
+
+`is_superpage()` will extract the level-1 pte of passed virtual address `va`, and to check if both `PTE_V` and `PTE_R` are set in the level-1 pte.
+
+#### Step 8: Implement Deallocation and Unmapping of Superpages
+
+Since `uvmdealloc()` will call `uvmunmap()` to deallocate pages, we only need to implement logics in `uvmunmap()`.
+
+```C
+// Remove npages of mappings starting from va. va must be
+// page-aligned. It's OK if the mappings don't exist.
+// Optionally free the physical memory.
+void
+uvmunmap (pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
+{
+  // printf ("DEBUG: vm.c:uvmunmap(): pid %d unmapping %ld pages starting from
+  // "
+  //         "va %p, do_free: %d\n",
+  //         myproc ()->pid, npages, (void *)va, do_free);
+
+  // int debug_counter_superpg = 0;
+  // int debug_counter_pg = 0;
+
+  uint64 a;
+  pte_t *pte;
+  int sz = PGSIZE;
+
+  if ((va % PGSIZE) != 0)
+    panic ("uvmunmap: not aligned");
+
+  uint64 upper_limit = va + npages * PGSIZE;
+
+  for (a = va; a < upper_limit; a += sz)
+    {
+      // check if current address is mapped to a superpage
+      // superpage full unmapping
+      if (is_superpage (pagetable, a) && (upper_limit - a) >= SUPERPGSIZE)
+        {
+          sz = SUPERPGSIZE;
+          pte = walk_super (pagetable, a, 0);
+
+          if (PTE_FLAGS (*pte) == PTE_V)
+            panic ("uvmunmap: pte_l1 not a leaf in superpage case");
+
+          if (do_free)
+            {
+              uint64 pa = PTE2PA (*pte);
+              kfree_super ((void *)pa);
+            }
+          *pte = 0;
+          // debug_counter_superpg++;
+          continue;
+        }
+      // superpage partial unmapping
+      else if (is_superpage (pagetable, a) && (upper_limit - a) < SUPERPGSIZE)
+        {
+          if (superpg_demotion (pagetable, a) != 0)
+            panic ("uvmunmap: superpage demotion failed");
+        }
+
+      // regular page unmapping
+      if ((pte = walk (pagetable, a, 0))
+          == 0) // leaf page table entry allocated?
+        continue;
+      if ((*pte & PTE_V) == 0) // has physical page been allocated?
+        continue;
+      sz = PGSIZE;
+      if (PTE_FLAGS (*pte) == PTE_V)
+        panic ("uvmunmap: not a leaf");
+      if (do_free)
+        {
+          uint64 pa = PTE2PA (*pte);
+          kfree ((void *)pa);
+        }
+      *pte = 0;
+      // debug_counter_pg++;
+    }
+
+  // printf ("DEBUG: vm.c:uvmunmap(): Success! %d superpage(s) and %d regular "
+  //         "page(s) are unmapped.\n",
+  //         debug_counter_superpg, debug_counter_pg);
+}
+```
+
+`uvmunmap()` will iterate through all the virtual addresses at a step length of `PGSIZE`, and check if current virtual address `a` is mapped to a superpage by calling `is_superpage()`. If `a` indeed points to somewhere within a 2MB physical memory chunk (it's using superpage), do the superpage deallocation logic.
+
+`uvmunmap()` will also determine the deallocation size to check if it will cause a partial superpage unmapping (for example, only unmap the top 4KB of a superpage). If so, it would call `superpg_demotion()` to demote all the contents in the superpage to 512 normal pages, and then fall back to normal unmapping progress.
+
+```C
+// Demote superpage to 512 normal pages when partially unmapped.
+// pte_l1 in va points to the actual 2MB memory chunk.
+// va doesn't need to be superpage aligned.
+int
+superpg_demotion (pagetable_t pagetable, uint64 va)
+{
+
+  pte_t *pte_l1;
+  char *mem;
+
+  if ((pte_l1 = walk_super (pagetable, va, 0)) == 0)
+    panic ("superpg_demotion: unmapped superpage.");
+
+  uint64 va_start = (va & (~0x1FFFFF));
+  uint64 pa_start = PTE2PA (*pte_l1);
+  int flag = PTE_FLAGS (*pte_l1);
+
+  // printf ("DEBUG: vm.c:superpg_demotion(): Demoting superpage va %p, pte_l1
+  // "
+  //         "at %p, *pte_l1: %p starting va: %p\n",
+  //         (void *)va, (void *)pte_l1, (void *)*pte_l1, (void *)va_start);
+
+  *pte_l1 = 0;
+  uint64 va_r = va_start;
+  uint64 pa_r = pa_start;
+
+  int i = 0;
+
+  for (; i < 512; i++)
+    {
+      if ((mem = kalloc ()) == 0)
+        {
+          // printf ("DEBUG: vm.c:superpg_demotion(): failed when allocating "
+          //         "memory for number %d page from bottom. va %p\n",
+          //         i, (void *)mem);
+          goto err;
+        }
+
+      // printf ("DEBUG: vm.c:superpg_demotion(): page successfully allocated "
+      //         "for va %p at pa %p\n",
+      //         (void *)va_r, (void *)pa_r);
+
+      if (mappages (pagetable, va_r, PGSIZE, (uint64)mem, flag) != 0)
+        {
+          // printf ("DEBUG: vm.c:superpg_demotion(): failed when mapping va %p
+          // "
+          //         "to pa %p\n",
+          //         (void *)va_r, (void *)pa_r);
+          goto err;
+        }
+
+      memmove (mem, (void *)pa_r, PGSIZE);
+      va_r += PGSIZE;
+      pa_r += PGSIZE;
+    }
+
+  kfree_super ((void *)pa_start);
+
+  // printf ("DEBUG: vm.c:superpg_demotion(): Demotion complete! New root
+  // pte_l0 "
+  //         "at %p. Falling back to "
+  //         "normal page unmapping\n",
+  //         (void *)walk (pagetable, va, 0));
+  return 0;
+
+err:
+  uvmunmap (pagetable, va_start, i, 1);
+  return -1;
+}
+```
+
+`superpg_demotion()` takes current page table `pagetable` and the virtual address `va` as arguments. `va` doesn't need to be superpage aligned, it can be mapped to somewhere inside the superpage chunk and doesn't have to point to the starting address of the superpage chunk.
+
+`superpg_demotion()` will first try to extract the level-1 pte `pte_l1` of `va`. If succeeded, it will calculate and store virtual address `va_start` that points to the starting point of the 2MB memory chunk. Then, it will use `pte_l1` to calculate the starting physical address `pa_start` of superpage.
+
+It will clear `*pte_l1` first, and then iteratly allocate a new regular page, do the mapping, and copy the contents to new pages. After all the work has been done, clear the superpage and return 0 for success.
+
+The following graph shows the detailed progress of superpage demotion:
+
+![WIKILabPgtblDemotion](https://github.com/user-attachments/assets/043d6ba3-222f-452e-bb50-8e45d963686f)
