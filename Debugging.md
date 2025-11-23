@@ -20,16 +20,59 @@ This wiki page keeps a record of some useful debugging tricks and skills.
 >
 > ![supermarket](https://github.com/user-attachments/assets/71057134-e0f2-40a3-b7e1-ba3d40b2b588)
 
-- `info registers`: Show current register values
-- `x/10i $pc`: Examine 10 instructions starting from program counter
+- `breakpoint <location> [if] [condition]` or `b <location> [if] [condition]`: Set a breakpoint at the location with optional condition. The location could be either address, function name, or line in a file (`b file.c:45 if variable==5` will set a breakpoint at source file `file.c` line 45 and stop if `variable` equals to `5`).
+- `add-symbol-file <file_path>`: Add all symbol (variables, functions, ...) in the file and it can be used in `gdb`. See [Add a Breakpoint at User File](#add-a-breakpoint-at-user-file) for more information.
 - `backtrace` or `bt`: Show call stack
-- `info breakpoints`: List all breakpoints
+  - `frame <frame_number>`: Select a stack frame in the `backtrace` list
+  - `info frame` or `i frame`: Show information of selected frame (current frame by default)
+- `info breakpoints` or `i b`: List all breakpoints
+- `info registers` or `i r`: List all registers
 - `step` or `s`: Execute one line of source code
 - `stepi` or `si`: Execute one assembly instruction
 - `next` or `n`: Execute next line (step over function calls)
 - `continue` or `c`: Continue execution
-- `print variable_name`: Print variable value
+- `print <variable_name>` or `p <variable_name>`: Print variable value
+- `examine <address>` or `x <address>`: Examine memory contents at a specified address.
+
+> **NFS Formatting**
+>
+> The output of both `p` and `x` can be formatted using the `NFS` options.
+>
+> N : The number of units to display. If omitted, GDB defaults to 1.
+>
+> F : The display format. Common formats include:
+>
+> - x: hexadecimal (default if omitted)
+> - d: decimal
+> - u: unsigned decimal
+> - o: octal
+> - t: binary
+> - a: address
+> - i: instruction
+> - s: string
+> - c: character
+>
+> S : The unit size. Common sizes include:
+>
+> - b: byte (1 byte)
+> - h: halfword (2 bytes)
+> - w: word (4 bytes) (default if omitted)
+> - g: giant word (8 bytes)
+
 - `set $reg = value`: Set register value (useful for testing)
+
+- `layout src`: Displays the source code and the GDB command window.
+- `layout asm`: Displays the assembly code and the GDB command window.
+- `layout split`: Displays the source code, assembly code, and the GDB command window, typically with source and assembly side-by-side.
+- `layout regs`: Displays the register window along with either the source window (if in `src` layout) or the assembly window (if in `asm` or `split` layout), and the GDB command window.
+- `layout next`: Cycles to the next available layout configuration.
+- `layout prev`: Cycles to the previous available layout configuration.
+- `focus <window_name>`: Changes the active window for scrolling. window_name can be `src`, `asm`, `regs`, `next`, or `prev`.
+- `info win`: Lists and provides the size of all displayed windows.
+- `tui reg type`: Sets the layout of the register window (e.g., `general`, `float`, `system`).
+- `winheight <val>`: Sets the height of the active window.
+
+- `apropos <keyword>`: Searches the descriptions of all commands for a given keyword. Use it to discover commands when you don't know the exact name.
 
 ## Set up and Use `gdb` in Mac OS
 
@@ -75,7 +118,7 @@ source ~/.zshrc
 
 > **DIFFERENCES BETWEEN `gdb` AND `riscv64-elf-gdb`**
 >
-> The regular `gdb` is designed to debug programs for your host machine (in this case, macOS on ARM64 architecture). However, when working with MIT 6.1810 and xv6, you're debugging code that runs on the RISC-V architecture, which is a completely different instruction set.
+> The regular `gdb` is designed to debug programs for your host machine (in this case, macOS on ARM64 architecture).
 >
 > `riscv64-elf-gdb` is a cross-debugger specifically built to debug RISC-V 64-bit programs. It understands:
 >
@@ -84,7 +127,7 @@ source ~/.zshrc
 > - RISC-V memory layout and addressing
 > - ELF files compiled for RISC-V target
 >
-> Without the RISC-V-specific debugger, you wouldn't be able to properly inspect the state of your xv6 kernel or user programs running in the QEMU RISC-V emulator.
+> Running `gdb` command is also fine to debug xv6 because it will automatically determine its type when connected to the remote window (the windows that runs `make qemu-gdb`).
 
 ### Connect to `qemu`
 
@@ -145,28 +188,15 @@ To load the kernel symbols for better debugging, run:
 
 This will load the kernel's symbol table, allowing you to set breakpoints using function names and see meaningful stack traces.
 
-> **WHAT IS A SYMBOL FILE?**
->
-> A symbol file contains debugging information that maps between:
->
-> - Source code (function names, variable names, line numbers)
-> - Memory addresses and assembly instructions
-> - Data types and structures
+## Add a Breakpoint at User File
 
-### Add a Breakpoint at User File
-
-`gdb` will only load kernel symbols by default when you use `file kernel/kernel`. The kernel space and user space are isolated in xv6, and user programs are not loaded initially. Since user files are not loaded and running at startup, it's not possible to directly set a breakpoint by giving a function name until the program is actually loaded into memory.
-
-User programs in xv6 use virtual addresses, and these virtual addresses are only meaningful when the program is running. Therefore, we need to manually load the designated user program's symbol table into `gdb`.
-
-#### Loading User Program Symbols
+`gdb` will only load kernel symbols when you use `file kernel/kernel`. The kernel space and user space are isolated in xv6, user files are not loaded and running at startup. So it's not possible to directly set a breakpoint by giving a function name until the program is actually loaded into memory.
 
 To debug a user program, you need to add its symbol file to GDB:
 
 ```bash
-(gdb) add-symbol-file user/_attack 0x0
-add symbol table from file "user/_attack" at
-	.text_addr = 0x0
+(gdb) add-symbol-file user/_attack
+add symbol table from file "user/_attack"
 Reading symbols from user/_attack...
 (gdb) b attack.c:24
 Breakpoint 1 at 0x3a: file user/attack.c, line 24.
@@ -175,117 +205,15 @@ Breakpoint 1 at 0x3a: file user/attack.c, line 24.
 
 The above example shows setting a breakpoint in the user program `user/attack.c` at line 24.
 
-> **UNDERSTANDING SYMBOL FILES AND ADDRESS SPACE**
->
-> **Again, what is a symbol file?**
+> **WHAT IS A SYMBOL FILE?**
 >
 > A symbol file contains debugging information that maps between:
 >
 > - Source code (function names, variable names, line numbers)
 > - Memory addresses and assembly instructions
 > - Data types and structures
+>   When you compile with the `-g` flag (which xv6 does), this debugging information is embedded in the executable file.
+
+<!-- > ****
 >
-> When you compile with the `-g` flag (which xv6 does), this debugging information is embedded in the executable file.
->
-> **What does `add-symbol-file user/_attack 0x0` mean?**
->
-> - `add-symbol-file`: GDB command to load additional debugging symbols
-> - `user/_attack`: The compiled user program containing debug symbols
-> - `0x0`: The base address where symbols should be loaded
->
-> The `0x0` address is used because:
->
-> 1. User programs in xv6 are designed to run starting from virtual address 0
-> 2. The actual virtual-to-physical mapping is handled by the kernel's memory management
-> 3. GDB uses this base address to calculate relative offsets for symbols
-
-#### Debugging Workflow for User Programs
-
-1. Start QEMU with `make qemu-gdb`
-2. Connect GDB and load kernel symbols:
-   ```bash
-   (gdb) target remote :25501
-   (gdb) file kernel/kernel
-   ```
-3. Add user program symbols:
-   ```bash
-   (gdb) add-symbol-file user/_your_program 0x0
-   ```
-4. Set breakpoints in user code:
-   ```bash
-   (gdb) b your_file.c:line_number
-   ```
-5. Continue execution until your user program runs:
-   ```bash
-   (gdb) c
-   ```
-
-## Common Debugging Scenarios
-
-> **COMMON DEBUGGING SCENARIOS**
->
-> ![eggrice](https://github.com/user-attachments/assets/caab2f6d-e231-4915-a4eb-abf66288e06f)
-
-### Debugging Kernel Panics
-
-When the kernel panics, GDB will stop execution. You can:
-
-1. Check the backtrace to see the call stack:
-
-   ```bash
-   (gdb) bt
-   ```
-
-2. Examine the registers at the time of panic:
-
-   ```bash
-   (gdb) info registers
-   ```
-
-3. Look at the assembly around the panic:
-   ```bash
-   (gdb) x/10i $pc
-   ```
-
-### Debugging System Calls
-
-To debug system calls:
-
-1. Set a breakpoint at the system call entry point:
-
-   ```bash
-   (gdb) b syscall
-   ```
-
-2. Continue until you hit the breakpoint:
-
-   ```bash
-   (gdb) c
-   ```
-
-3. Step through the system call handling code:
-   ```bash
-   (gdb) s
-   ```
-
-### Debugging Memory Issues
-
-For memory-related bugs:
-
-1. Check page table entries:
-
-   ```bash
-   (gdb) print/x *((pte_t*)0x...)
-   ```
-
-2. Examine memory contents:
-
-   ```bash
-   (gdb) x/16wx 0x80000000  # Examine 16 words in hex
-   (gdb) x/32c 0x80001000   # Examine 32 characters
-   ```
-
-3. Set watchpoints on memory locations:
-   ```bash
-   (gdb) watch *0x80000000
-   ```
+> ![eggrice](https://github.com/user-attachments/assets/caab2f6d-e231-4915-a4eb-abf66288e06f) -->
