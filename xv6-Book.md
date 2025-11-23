@@ -2257,7 +2257,7 @@ addi a1, a1, 1
 
 This is to add immediate value `0x1` to `a1`, and stores the result in `a1`.
 
-### Loading a 32-bit Value
+### `lui`: Load Upper Immediate
 
 RISC-V instructions are all fixed at 32 bits in length. This creates a problem: how do you load a full 32-bit constant (like a memory address) into a register when the instruction itself is only 32 bits long? There isn't enough space to encode both the operation (e.g., "load this value") and the entire 32-bit value.
 
