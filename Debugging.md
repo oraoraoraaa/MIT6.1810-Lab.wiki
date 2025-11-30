@@ -4,15 +4,17 @@ This wiki page keeps a record of some useful debugging tricks and skills.
 
 # Table of Contents
 
-- [`gdb`](#gdb)
+- [gdb](#gdb)
+
   - [Useful GDB Commands for xv6 Debugging](#useful-gdb-commands-for-xv6-debugging)
   - [Set up and Use `gdb` in Mac OS](#set-up-and-use-gdb-in-mac-os)
     - [`riscv64-elf-gdb` Setup](#riscv64-elf-gdb-setup)
     - [Connect to `qemu`](#connect-to-qemu)
-    - [Add a Breakpoint at User File](#add-a-breakpoint-at-user-file)
-  - [Common Debugging Scenarios](#common-debugging-scenarios)
+  - [Add a Breakpoint at User File](#add-a-breakpoint-at-user-file)
 
-# `gdb`
+- [qemu](#qemu)
+
+# gdb
 
 ## Useful GDB Commands for xv6 Debugging
 
@@ -214,6 +216,13 @@ The above example shows setting a breakpoint in the user program `user/attack.c`
 > - Data types and structures
 >   When you compile with the `-g` flag (which xv6 does), this debugging information is embedded in the executable file.
 
-<!-- > ****
+# qemu
+
+## Useful QEMU commands
+
+> **USEFUL QEMU COMMANDS**
 >
-> ![eggrice](https://github.com/user-attachments/assets/caab2f6d-e231-4915-a4eb-abf66288e06f) -->
+> ![eggrice](https://github.com/user-attachments/assets/caab2f6d-e231-4915-a4eb-abf66288e06f)
+
+- `ctrl a` + `c`: Enter the monitor window and accept commands.
+- `info mem`: Print the page table according to the current `satp` value.
