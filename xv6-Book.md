@@ -700,6 +700,8 @@ Now the system has successfully booted, and the `shell` is running as the child 
 > **SYSTEMCALL PRODEDURE**
 >
 > ![nekomiku](https://github.com/user-attachments/assets/6704ec4f-5eee-405e-b62b-a154f1a5f16d)
+>
+> A more detailed system call procedure explanation focusing on trampoline and traps is down in [Chapter 4 - Traps and Trampoline]()
 
 When invoking a systemcall from userspace, the OS must switch from user space to kernel space, and then change the CPU mode from the user mode to supervisor (kernel) mode to execute some privilege instructions.
 
@@ -2228,6 +2230,12 @@ Since `pagetable` is not the current page table, `copyinstr` uses `walkaddr` (wh
 In xv6, the kernel’s page table is set up so that every physical address in RAM is mapped at the same virtual address in the kernel’s address space. For example, physical address `0x80000000` is mapped to virtual address `0x80000000` in the kernel.
 
 This means that once copyinstr has the physical address (`pa0`), it can safely copy bytes from `(char *)(pa0 + offset)` to the kernel buffer `dst`. The kernel does not need to switch page tables or do anything special; it can just dereference the pointer and copy the data.
+
+## Traps and Trampoline
+
+> **TRAPS AND TRAMPOLINE**
+>
+> ![egg rice](https://https://github.com/user-attachments/assets/48cb1764-23f4-470e-a8e4-2a5b60c62d8e)
 
 # Reference
 
