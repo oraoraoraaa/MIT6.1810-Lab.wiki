@@ -23,10 +23,14 @@ The document will try to explore and explain the original `xv6-OS` code in great
 
 - [Chapter 4: Traps and System Calls](#chapter-4-traps-and-system-calls)
 
+  - [Fundamental Concept](#fundamental-concept-1)
+  - [Registers for Traps](#registers-for-traps)
+  - [Trap Handling Procedure](#trap-handling-procedure)
   - [System Calls Arguments](#system-calls-arguments)
 
 - [Reference](#reference)
-  - [RISC-V assembly](#risc-v-assembly)
+  - [RISC-V Assembly](#risc-v-assembly)
+  - [RISC-V Registers](#risc-v-registers)
   - [Array of Function Pointers](#array-of-function-pointers)
 
 # Chapter 1: Operating System Interfaces
@@ -1295,6 +1299,183 @@ Don't forget to add this to `Makefile` to include it in the compilation.
 
 ![WIKIC2systemcallProcedureResult](https://github.com/user-attachments/assets/ab2b36a9-6aa2-4040-aa3e-96c5f97ae163)
 
+## Address Space
+
+Each process has its own virtual address space:
+
+```
+0xFFFFFFFFFFFFFFFF ┌──────────────────────────────────────┐
+                   │      [Invalid - Unused]              │
+                   │                                      │
+0x0000004000000000 ├──────────────────────────────────────┤ ← MAXVA (256 GB)
+  (256 GB)         │                                      │
+                   │      [Invalid - Unused]              │
+                   │                                      │
+0x0000003FFFFFF000 ├──────────────────────────────────────┤ ← TRAMPOLINE
+                   │  Trampoline Code (1 page, 4KB)       │
+                   │  Permissions: R-X (kernel only)      │
+                   │  [Same physical page as kernel]      │
+0x0000003FFFFFE000 ├──────────────────────────────────────┤ ← TRAPFRAME
+                   │  Trapframe (1 page, 4KB)             │
+                   │  Permissions: RW- (kernel only)      │
+                   │  [Stores user registers]             │
+0x0000003FFFFFD000 ├──────────────────────────────────────┤ ← USYSCALL (optional)
+                   │  Usyscall (1 page, 4KB)              │
+                   │  Permissions: R-- (user read-only)   │
+                   │  [Stores PID for fast access]        │
+                   ├──────────────────────────────────────┤
+                   │                                      │
+                   │      [Unused - Unmapped]             │
+                   │                                      │
+                   ├──────────────────────────────────────┤
+                   │         Heap (grows ↑)               │
+                   │  malloc(), sbrk() allocations        │
+                   │  Permissions: RWX-U                  │
+                   ├──────────────────────────────────────┤
+                   │      [Unused - Unmapped]             │
+                   ├──────────────────────────────────────┤
+0x0000000000004000 │  User Stack (grows ↓)                │
+                   │  Permissions: RWX-U                  │
+0x0000000000003000 ├──────────────────────────────────────┤
+                   │  Guard Page (1 page)                 │
+                   │  Permissions: RW- (not accessible)   │
+0x0000000000002000 ├──────────────────────────────────────┤
+                   │  Data Segment (global vars)          │
+                   │  Permissions: RWX-U                  │
+0x0000000000001000 ├──────────────────────────────────────┤
+                   │  Text Segment (code)                 │
+0x0000000000000000 │  Permissions: R-X-U                  │
+                   └──────────────────────────────────────┘
+```
+
+All processes share one kernel virtual address space:
+
+![WIKIC2KernelAddressSpace](https://github.com/user-attachments/assets/e9a7d89b-bce0-4cd9-ba5f-8dee80f874e4)
+
+Each process has a kernel stack in the high memory of kernel virtual address space (kstack0, kstack1, etc.). Recall that in the boot sequence, `main.c` calls `kvminit()` to initialize kernel virtual address mapping:
+
+```C
+// main.c
+
+// start() jumps here in supervisor mode on all CPUs.
+void
+main()
+{
+  if(cpuid() == 0){
+    consoleinit();
+    printfinit();
+    printf("\n");
+    printf("xv6 kernel is booting\n");
+    printf("\n");
+    kinit();         // physical page allocator
+    kvminit();       // create kernel page table
+    kvminithart();   // turn on paging
+    procinit();      // process table
+    trapinit();      // trap vectors
+    trapinithart();  // install kernel trap vector
+    plicinit();      // set up interrupt controller
+    plicinithart();  // ask PLIC for device interrupts
+    binit();         // buffer cache
+    iinit();         // inode table
+    fileinit();      // file table
+    virtio_disk_init(); // emulated hard disk
+    userinit();      // first user process
+    __sync_synchronize();
+    started = 1;
+  } else {
+    while(started == 0)
+      ;
+    __sync_synchronize();
+    printf("hart %d starting\n", cpuid());
+    kvminithart();    // turn on paging
+    trapinithart();   // install kernel trap vector
+    plicinithart();   // ask PLIC for device interrupts
+  }
+
+  scheduler();
+}
+```
+
+`kvminit()` then jumps to `kvmmake()` to set up kernel page table, and jumps to `proc_mapstacks()` to map a kernel stack for EACH process:
+
+```C
+// vm.c
+
+// Initialize the kernel_pagetable, shared by all CPUs.
+void
+kvminit(void)
+{
+  kernel_pagetable = kvmmake();
+}
+
+// Make a direct-map page table for the kernel.
+pagetable_t
+kvmmake(void)
+{
+  pagetable_t kpgtbl;
+
+  kpgtbl = (pagetable_t) kalloc();
+  memset(kpgtbl, 0, PGSIZE);
+
+  // uart registers
+  kvmmap(kpgtbl, UART0, UART0, PGSIZE, PTE_R | PTE_W);
+
+  // virtio mmio disk interface
+  kvmmap(kpgtbl, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+
+  // PLIC
+  kvmmap(kpgtbl, PLIC, PLIC, 0x4000000, PTE_R | PTE_W);
+
+  // map kernel text executable and read-only.
+  kvmmap(kpgtbl, KERNBASE, KERNBASE, (uint64)etext-KERNBASE, PTE_R | PTE_X);
+
+  // map kernel data and the physical RAM we'll make use of.
+  kvmmap(kpgtbl, (uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
+
+  // map the trampoline for trap entry/exit to
+  // the highest virtual address in the kernel.
+  kvmmap(kpgtbl, TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
+
+  // allocate and map a kernel stack for each process.
+  proc_mapstacks(kpgtbl);
+
+  return kpgtbl;
+}
+```
+
+`proc_mapstacks()` allocates physical pages and maps them to virtual addresses in the kernel page table:
+
+```C
+// param.h
+
+#define NPROC        64  // maximum number of processes
+
+// memlayout.h
+
+// map kernel stacks beneath the trampoline,
+// each surrounded by invalid guard pages.
+#define KSTACK(p) (TRAMPOLINE - ((p)+1)* 2*PGSIZE)
+
+// proc.c
+
+// Allocate a page for each process's kernel stack.
+// Map it high in memory, followed by an invalid
+// guard page.
+void
+proc_mapstacks(pagetable_t kpgtbl)
+{
+  struct proc *p;
+
+  for(p = proc; p < &proc[NPROC]; p++) {
+    char *pa = kalloc();
+    if(pa == 0)
+      panic("kalloc");
+    uint64 va = KSTACK((int) (p - proc));
+    kvmmap(kpgtbl, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
+  }
+}
+```
+
 # Chapter 3: Page Tables
 
 ## Fundamental Concept
@@ -1971,6 +2152,894 @@ kalloc(void)
 
 # Chapter 4: Traps and System Calls
 
+## Fundamental Concept
+
+A trap happens when CPU sets aside ordinary execution of instruction and force a transfer to the kernel code in charge of the event. There are three kinds of the event that will trigger a trap:
+
+- `ecall` is called
+- An exception happens
+- A device interrupt
+
+There are 4 stage of handling traps:
+
+1. Hardware actions taken by the RISC-V CPU
+2. Assembly instructions preapare the way for kernel C code
+3. A C function decides what to do with the trap
+4. System call or device driver routine
+
+The kernel code processing traps is called a "handler". And the very first handler is usually written in assembler (rather than C), and sometimes called a "vector".
+
+Although the commonality of three kinds of traps suggests that the kernel could handle traps with a single code path, it turns out convenient to have code for two separate cases:
+
+1. Traps from user space
+2. Traps from kernel space
+
+A trap is different from an interrupt. Interrupts occur independently of the currently executing code, and caused by hardware devices (timer, disk, network card, etc.). The time of interrupts happen is unpredictable, they can happen at any instruction. Examples:
+
+- Timer interrupt
+- Keyboard input
+- Disk I/O completion
+
+## Registers for Traps
+
+Kernel can write the hardware control registers to tell CPU how to deal with traps. Each RISC-V CPU has its set of registers. Kernel can also read them to find out about the trap has occured.
+
+The following registers are the most important ones in trap handling, and only can be accessed in supervisor mode (i.e. by the kernel).
+
+- `stvec`: Supervisor Trap Vector, stores the address of the first kernel handler. When there's a trap, RISC-V jumps here to handle the trap.
+- `sepc`: Supervisor Exception Program Counter, stores the value in PC (Program Counter) since PC is written by the value in `stvec`. `sret` (Supervisor Return, return from traps) copies `sepc` to `pc`. The kernel can write `sepc` to control where `sret` goes.
+- `scause`: A number is put here to describe the reason of the trap.
+- `sscratch`: The kernel trap handler uses it to avoid overwritting user registers before saving them. At the beginning of a trap handler, `sscratch` is swapped with a user register to provide an initial working register.
+- `sstatus`: A set of bits showing the status of the kernel. The details are defined in `riscv.h`:
+
+```C
+// Supervisor Status Register, sstatus
+
+#define SSTATUS_SPP (1L << 8)  // Previous mode, 1=Supervisor, 0=User
+#define SSTATUS_SPIE (1L << 5) // Supervisor Previous Interrupt Enable
+#define SSTATUS_UPIE (1L << 4) // User Previous Interrupt Enable
+#define SSTATUS_SIE (1L << 1)  // Supervisor Interrupt Enable
+#define SSTATUS_UIE (1L << 0)  // User Interrupt Enable
+```
+
+- `SIE` controls whether interrupt is enabled in supervisor mode.
+- `SPIE` stores the value of `SIE` when a trap occurs, and restores into `SIE` when `sret` executes.
+- `SPP` records the value of privilege level before entering supervisor mode.
+
+## Trap Handling Procedure
+
+### Hardware
+
+When a trap happens (whether from user space or kernel space), the hardware performs the following procedure at first:
+
+1. If the trap is a device interrupt, AND `SIE` in `sstatus` is cleared, don't do any of the following.
+2. Disable interrupts by clearing `SIE` in `sstatus`.
+3. Copy `pc` to `sepc`.
+4. Save the current privilege level in `SPP` in `sstatus`.
+5. Save the cause of trap in `scause`.
+6. Copy `stvec` to `pc`.
+7. Start to execute the new `pc`.
+
+Note that the hardware does the minimum job, it does NOT:
+
+- Switch to the kernel page table
+- Switch to the kernel stack
+- Save any other registers other than `pc`
+
+This enables the flexibility to software. For example, a software can choose to omit the step of switching page table if it's not necessary to improve performance.
+
+### Trap from User Space
+
+![WIKIC4UserSpaceTrap](https://github.com/user-attachments/assets/07addaae-7b20-4afd-81b2-1e825f0fbc07)
+
+When a trap happens from user space, after hardware finishing its job before step 7 mentioned above, the program would jump to a trampoline code in `trampoline.S` (by step 7 of the hardware procedure):
+
+```asm
+        #
+        # low-level code to handle traps from user space into
+        # the kernel, and returns from kernel to user.
+        #
+        # the kernel maps the page holding this code
+        # at the same virtual address (TRAMPOLINE)
+        # in user and kernel space so that it continues
+        # to work when it switches page tables.
+        # kernel.ld causes this code to start at
+        # a page boundary.
+        #
+
+#include "riscv.h"
+#include "memlayout.h"
+
+.section trampsec
+.globl trampoline
+.globl usertrap
+trampoline:
+.align 4
+.globl uservec
+uservec:
+	#
+        # trap.c sets stvec to point here, so
+        # traps from user space start here,
+        # in supervisor mode, but with a
+        # user page table.
+        #
+```
+
+`trap.c` sets `stvec` to point to `uservec` before every process return to the user space. We will look into that in detail shortly.
+
+A trapframe is a memory region in the address space of every user process to save registers before switching to kernel. It's located just below the trampoline page:
+
+![WIKIC4Trapframe](https://github.com/user-attachments/assets/e08ef08a-8ec4-4d40-9d9c-e70a9a7eda27)
+
+Trapframe is defined in `kernel/proc.h`:
+
+```C
+// per-process data for the trap handling code in trampoline.S.
+// sits in a page by itself just under the trampoline page in the
+// user page table. not specially mapped in the kernel page table.
+// uservec in trampoline.S saves user registers in the trapframe,
+// then initializes registers from the trapframe's
+// kernel_sp, kernel_hartid, kernel_satp, and jumps to kernel_trap.
+// prepare_return() and userret in trampoline.S set up
+// the trapframe's kernel_*, restore user registers from the
+// trapframe, switch to the user page table, and enter user space.
+// the trapframe includes callee-saved user registers like s0-s11 because the
+// return-to-user path via prepare_return() doesn't return through
+// the entire kernel call stack.
+struct trapframe {
+  /*   0 */ uint64 kernel_satp;   // kernel page table
+  /*   8 */ uint64 kernel_sp;     // top of process's kernel stack
+  /*  16 */ uint64 kernel_trap;   // usertrap()
+  /*  24 */ uint64 epc;           // saved user program counter
+  /*  32 */ uint64 kernel_hartid; // saved kernel tp
+  /*  40 */ uint64 ra;
+  /*  48 */ uint64 sp;
+  /*  56 */ uint64 gp;
+  /*  64 */ uint64 tp;
+  /*  72 */ uint64 t0;
+  /*  80 */ uint64 t1;
+  /*  88 */ uint64 t2;
+  /*  96 */ uint64 s0;
+  /* 104 */ uint64 s1;
+  /* 112 */ uint64 a0;
+  /* 120 */ uint64 a1;
+  /* 128 */ uint64 a2;
+  /* 136 */ uint64 a3;
+  /* 144 */ uint64 a4;
+  /* 152 */ uint64 a5;
+  /* 160 */ uint64 a6;
+  /* 168 */ uint64 a7;
+  /* 176 */ uint64 s2;
+  /* 184 */ uint64 s3;
+  /* 192 */ uint64 s4;
+  /* 200 */ uint64 s5;
+  /* 208 */ uint64 s6;
+  /* 216 */ uint64 s7;
+  /* 224 */ uint64 s8;
+  /* 232 */ uint64 s9;
+  /* 240 */ uint64 s10;
+  /* 248 */ uint64 s11;
+  /* 256 */ uint64 t3;
+  /* 264 */ uint64 t4;
+  /* 272 */ uint64 t5;
+  /* 280 */ uint64 t6;
+};
+```
+
+`uservec` in `trampoline.S` will save all user registers to the process's trapframe before calling `usertrap()`:
+
+```asm
+uservec:
+	#
+        # trap.c sets stvec to point here, so
+        # traps from user space start here,
+        # in supervisor mode, but with a
+        # user page table.
+        #
+
+        # save user a0 in sscratch so
+        # a0 can be used to get at TRAPFRAME.
+        csrw sscratch, a0
+
+        # each process has a separate p->trapframe memory area,
+        # but it's mapped to the same virtual address
+        # (TRAPFRAME) in every process's user page table.
+        li a0, TRAPFRAME
+```
+
+Since we have to store the location of trapframe ----`TRAPFRAME`---- in a general purpose register to use it, a CSR register's value (`sscratch`) is swapped with general purpose register `a0` to store the value in `a0`. And then we can safely load `TRAPFRAME` to `a0`.
+
+We can use the value in `a0` as the base of the trapframe from now.
+
+```asm
+        # save the user registers in TRAPFRAME
+        sd ra, 40(a0)
+        sd sp, 48(a0)
+        sd gp, 56(a0)
+        sd tp, 64(a0)
+        sd t0, 72(a0)
+        sd t1, 80(a0)
+        sd t2, 88(a0)
+        sd s0, 96(a0)
+        sd s1, 104(a0)
+        sd a1, 120(a0)
+        sd a2, 128(a0)
+        sd a3, 136(a0)
+        sd a4, 144(a0)
+        sd a5, 152(a0)
+        sd a6, 160(a0)
+        sd a7, 168(a0)
+        sd s2, 176(a0)
+        sd s3, 184(a0)
+        sd s4, 192(a0)
+        sd s5, 200(a0)
+        sd s6, 208(a0)
+        sd s7, 216(a0)
+        sd s8, 224(a0)
+        sd s9, 232(a0)
+        sd s10, 240(a0)
+        sd s11, 248(a0)
+        sd t3, 256(a0)
+        sd t4, 264(a0)
+        sd t5, 272(a0)
+        sd t6, 280(a0)
+```
+
+Until now, all 32 user registers except `a0` and `x0` are stored in the process's trapframe. `x0` is always 0, so there's no need to save it.
+
+> See [Reference: Registers]() for more information about RISC-V registers.
+
+```asm
+	# save the user a0 in p->trapframe->a0
+        csrr t0, sscratch
+        sd t0, 112(a0)
+```
+
+`a0` is also stored.
+
+The kernel has previously prepared trapframe (before every process return from kernel space to user space, we will introduce it shortly) to include some useful values for `uservec`. Now we need to load them to the registers:
+
+```asm
+        # initialize kernel stack pointer, from p->trapframe->kernel_sp
+        ld sp, 8(a0)
+
+        # make tp hold the current hartid, from p->trapframe->kernel_hartid
+        ld tp, 32(a0)
+
+        # load the address of usertrap(), from p->trapframe->kernel_trap
+        ld t0, 16(a0)
+
+        # fetch the kernel page table address, from p->trapframe->kernel_satp.
+        ld t1, 0(a0)
+
+        # wait for any previous memory operations to complete, so that
+        # they use the user page table.
+        sfence.vma zero, zero
+
+        # install the kernel page table.
+        csrw satp, t1
+
+        # flush now-stale user entries from the TLB.
+        sfence.vma zero, zero
+
+        # call usertrap()
+        jalr t0
+```
+
+Note that after `csrw satp, t1`, the page table switch from user pagetable to kernel pagetable. Since the trampoline page is mapped at the same virtual address in both:
+
+- Every user process's page table
+- The kernel page table
+
+So after the switch, PC is still pointing to a valid virtual address because the trampoline page exists at the same location in both page tables.
+
+Note that after the switch, it's kernel page table who is translating virtual addresses to physical addresses.
+
+`jalr t0` jumps to the `usertrap()` (kernel code), which is properly mapped in the kernel page table.
+
+`usertrap()` will:
+
+1. Check if trap is from user space
+
+```C
+//
+// handle an interrupt, exception, or system call from user space.
+// called from, and returns to, trampoline.S
+// return value is user satp for trampoline.S to switch to.
+//
+uint64
+usertrap(void)
+{
+  int which_dev = 0;
+
+  if((r_sstatus() & SSTATUS_SPP) != 0)
+    panic("usertrap: not from user mode");
+```
+
+2. Route interrupts and exceptions to `kerneltrap()` by writing register `stvec` with the address of `kerneltrap()`
+
+```C
+  // send interrupts and exceptions to kerneltrap(),
+  // since we're now in the kernel.
+  w_stvec((uint64)kernelvec);  //DOC: kernelvec
+```
+
+> Note that there's still a window before this step that an interrupt could happen and be sent to the `usertrap()`. However, recall in step 1 and 2 of the hardware procedure we have disabled interrupt before everything of a trap.
+>
+> And `usertrap()` doesn't enable interrupt before routing it to `kerneltrap()`. This ensure that every interrupt will be sent to the appropriate place.
+
+3. Save user PC in `sepc` to `trapframe->epc`, because if there's another trap happening during kernel code, `sepc` will be overwritten again by the hardware. Note that in step 2 of hardware procedure, we stored current PC to `sepc` register
+
+```C
+  struct proc *p = myproc();
+
+  // save user program counter.
+  p->trapframe->epc = r_sepc();
+```
+
+4. Identify type of trap (system call, device interrupt, invalid operation (page fault) and unknown traps) and do specific operation
+
+```C
+  if(r_scause() == 8){
+    // system call
+
+    if(killed(p))
+      kexit(-1);
+
+    // sepc points to the ecall instruction,
+    // but we want to return to the next instruction.
+    p->trapframe->epc += 4;
+
+    // an interrupt will change sepc, scause, and sstatus,
+    // so enable only now that we're done with those registers.
+    intr_on();
+
+    syscall();
+  } else if((which_dev = devintr()) != 0){
+    // ok
+  } else if((r_scause() == 15 || r_scause() == 13) &&
+            vmfault(p->pagetable, r_stval(), (r_scause() == 13)? 1 : 0) != 0) {
+    // page fault on lazily-allocated page
+  } else {
+    printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
+    printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
+    setkilled(p);
+  }
+
+  if(killed(p))
+    kexit(-1);
+```
+
+5. Call `prepare_return()`
+
+```C
+  // give up the CPU if this is a timer interrupt.
+  if(which_dev == 2)
+    yield();
+
+  prepare_return();
+```
+
+> `prepare_return()` will set up trapframe and control registers for a return to user space. It will:
+>
+> 1. Write register `stvec` with the address of `uservec` in trampoline
+>
+> ```C
+> void
+> prepare_return(void)
+> {
+>   struct proc *p = myproc();
+>
+>   // we're about to switch the destination of traps from
+>   // kerneltrap() to usertrap(). because a trap from kernel
+>   // code to usertrap would be a disaster, turn off interrupts.
+>   intr_off();
+>
+>   // send syscalls, interrupts, and exceptions to uservec in trampoline.S
+>   uint64 trampoline_uservec = TRAMPOLINE + (uservec - trampoline);
+>   w_stvec(trampoline_uservec);
+> ```
+>
+> 2. Prepare information for the next trap
+>
+> ```C
+>   // set up trapframe values that uservec will need when
+>   // the process next traps into the kernel.
+>   p->trapframe->kernel_satp = r_satp();         // kernel page table
+>   p->trapframe->kernel_sp = p->kstack + PGSIZE; // process's kernel stack
+>   p->trapframe->kernel_trap = (uint64)usertrap;
+>   p->trapframe->kernel_hartid = r_tp();         // hartid for cpuid()
+>
+>   // set up the registers that trampoline.S's sret will use
+>   // to get to user space.
+> ```
+>
+> 3. Change the privilege mode to user
+>
+> 4. Restore `sepc` register
+>
+> ```C
+>   // set S Previous Privilege mode to User.
+>   unsigned long x = r_sstatus();
+>   x &= ~SSTATUS_SPP; // clear SPP to 0 for user mode
+>   x |= SSTATUS_SPIE; // enable interrupts in user mode
+>   w_sstatus(x);
+>
+>   // set S Exception Program Counter to the saved user pc.
+>   w_sepc(p->trapframe->epc);
+> }
+> ```
+
+6. Return the user page table address in `a0`, go back to trampoline
+
+```C
+  // the user page table to switch to, for trampoline.S
+  uint64 satp = MAKE_SATP(p->pagetable);
+
+  // return to trampoline.S; satp value in a0.
+  return satp;
+}
+```
+
+After returning to the trampoline, the program continues to execute `userret`, which restore user page table and registers and then call `sret` to go back to user space:
+
+```asm
+.globl userret
+userret:
+        # usertrap() returns here, with user satp in a0.
+        # return from kernel to user.
+
+        # switch to the user page table.
+        sfence.vma zero, zero
+        csrw satp, a0
+        sfence.vma zero, zero
+
+        li a0, TRAPFRAME
+
+        # restore all but a0 from TRAPFRAME
+        ld ra, 40(a0)
+        ld sp, 48(a0)
+        ld gp, 56(a0)
+        ld tp, 64(a0)
+        ld t0, 72(a0)
+        ld t1, 80(a0)
+        ld t2, 88(a0)
+        ld s0, 96(a0)
+        ld s1, 104(a0)
+        ld a1, 120(a0)
+        ld a2, 128(a0)
+        ld a3, 136(a0)
+        ld a4, 144(a0)
+        ld a5, 152(a0)
+        ld a6, 160(a0)
+        ld a7, 168(a0)
+        ld s2, 176(a0)
+        ld s3, 184(a0)
+        ld s4, 192(a0)
+        ld s5, 200(a0)
+        ld s6, 208(a0)
+        ld s7, 216(a0)
+        ld s8, 224(a0)
+        ld s9, 232(a0)
+        ld s10, 240(a0)
+        ld s11, 248(a0)
+        ld t3, 256(a0)
+        ld t4, 264(a0)
+        ld t5, 272(a0)
+        ld t6, 280(a0)
+
+	# restore user a0
+        ld a0, 112(a0)
+
+        # return to user mode and user pc.
+        # prepare_return() set up sstatus and sepc.
+        sret
+```
+
+> `prepare_return()` will set up register `stvec` and trapframe for the next trap. However, how does the very first trap work?
+>
+> Recall [the boot sequence of xv6](#boot-sequence), in `main.c` it calls:
+>
+> ```C
+> trapinithart();  // install kernel trap vector
+> ```
+>
+> which set register `stvec` to `kerneltrap()`, since we are still in the kernel:
+>
+> ```C
+> // set up to take exceptions and traps while in the kernel.
+> void
+> trapinithart(void)
+> {
+>   w_stvec((uint64)kernelvec);
+> }
+> ```
+>
+> Then, `main.c` calls `userinit()`, which then calls `allocproc()` to set up context to execute at `forkret()`:
+>
+> ```C
+> // main.c
+>
+> userinit();      // first user process
+>
+> // proc.c
+>
+> // Set up first user process.
+> void
+> userinit(void)
+> {
+>   struct proc *p;
+>
+>   p = allocproc();
+>   initproc = p;
+>
+>   p->cwd = namei("/");
+>
+>   p->state = RUNNABLE;
+>
+>   release(&p->lock);
+> }
+>
+> // Look in the process table for an UNUSED proc.
+> // If found, initialize state required to run in the kernel,
+> // and return with p->lock held.
+> // If there are no free procs, or a memory allocation fails, return 0.
+> static struct proc*
+> allocproc(void)
+> {
+>   struct proc *p;
+>
+> /* Existing code ... */
+>
+>   // Set up new context to start executing at forkret,
+>   // which returns to user space.
+>   memset(&p->context, 0, sizeof(p->context));
+>   p->context.ra = (uint64)forkret;
+>   p->context.sp = p->kstack + PGSIZE;
+>
+>   return p;
+> }
+> ```
+>
+> Note that it doesn't jump to `forkret()` directly in this step, `allocproc()` only stores the address of function `forkret()` to `context.ra` of `struct proc`:
+>
+> ```C
+> // Per-process state
+> struct proc {
+>   struct spinlock lock;
+>
+>   // p->lock must be held when using these:
+>   enum procstate state;        // Process state
+>   void *chan;                  // If non-zero, sleeping on chan
+>   int killed;                  // If non-zero, have been killed
+>   int xstate;                  // Exit status to be returned to parent's wait
+>   int pid;                     // Process ID
+>
+>   // wait_lock must be held when using this:
+>   struct proc *parent;         // Parent process
+>
+>   // these are private to the process, so p->lock need not be held.
+>   uint64 kstack;               // Virtual address of kernel stack
+>   uint64 sz;                   // Size of process memory (bytes)
+>   pagetable_t pagetable;       // User page table
+>   struct trapframe *trapframe; // data page for trampoline.S
+>   struct context context;      // swtch() here to run process
+>   struct file *ofile[NOFILE];  // Open files
+>   struct inode *cwd;           // Current directory
+>   char name[16];               // Process name (debugging)
+> };
+>
+> // Saved registers for kernel context switches.
+> struct context {
+>   uint64 ra;
+>   uint64 sp;
+>
+>   // callee-saved
+>   uint64 s0;
+>   uint64 s1;
+>   uint64 s2;
+>   uint64 s3;
+>   uint64 s4;
+>   uint64 s5;
+>   uint64 s6;
+>   uint64 s7;
+>   uint64 s8;
+>   uint64 s9;
+>   uint64 s10;
+>   uint64 s11;
+> };
+> ```
+>
+> `allocproc()` will then return to `userinit()` and then return to `main.c`:
+>
+> ```C
+> // main.c
+> // start() jumps here in supervisor mode on all CPUs.
+> void
+> main()
+> {
+>   if(cpuid() == 0){
+>     consoleinit();
+>     printfinit();
+>     printf("\n");
+>     printf("xv6 kernel is booting\n");
+>     printf("\n");
+>     kinit();         // physical page allocator
+>     kvminit();       // create kernel page table
+>     kvminithart();   // turn on paging
+>     procinit();      // process table
+>     trapinit();      // trap vectors
+>     trapinithart();  // install kernel trap vector
+>     plicinit();      // set up interrupt controller
+>     plicinithart();  // ask PLIC for device interrupts
+>     binit();         // buffer cache
+>     iinit();         // inode table
+>     fileinit();      // file table
+>     virtio_disk_init(); // emulated hard disk
+>     userinit();      // first user process
+>     __sync_synchronize();
+>     started = 1;
+>   } else {
+>     while(started == 0)
+>       ;
+>     __sync_synchronize();
+>     printf("hart %d starting\n", cpuid());
+>     kvminithart();    // turn on paging
+>     trapinithart();   // install kernel trap vector
+>     plicinithart();   // ask PLIC for device interrupts
+>   }
+>
+>   scheduler();
+> }
+> ```
+>
+> After all initialization is done, `scheduler()` will choose what process to run and switch to the selected process by `swtch(&c->context, &p->context)`:
+>
+> ```C
+> // Per-CPU process scheduler.
+> // Each CPU calls scheduler() after setting itself up.
+> // Scheduler never returns.  It loops, doing:
+> //  - choose a process to run.
+> //  - swtch to start running that process.
+> //  - eventually that process transfers control
+> //    via swtch back to the scheduler.
+> void
+> scheduler(void)
+> {
+>   struct proc *p;
+>   struct cpu *c = mycpu();
+>
+>   c->proc = 0;
+>   for(;;){
+>     // The most recent process to run may have had interrupts
+>     // turned off; enable them to avoid a deadlock if all
+>     // processes are waiting. Then turn them back off
+>     // to avoid a possible race between an interrupt
+>     // and wfi.
+>     intr_on();
+>     intr_off();
+>
+>     int found = 0;
+>     for(p = proc; p < &proc[NPROC]; p++) {
+>       acquire(&p->lock);
+>       if(p->state == RUNNABLE) {
+>         // Switch to chosen process.  It is the process's job
+>         // to release its lock and then reacquire it
+>         // before jumping back to us.
+>         p->state = RUNNING;
+>         c->proc = p;
+>         swtch(&c->context, &p->context);
+>
+>         // Process is done running for now.
+>         // It should have changed its p->state before coming back.
+>         c->proc = 0;
+>         found = 1;
+>       }
+>       release(&p->lock);
+>     }
+>     if(found == 0) {
+>       // nothing to run; stop running on this core until an interrupt.
+>       asm volatile("wfi");
+>     }
+>   }
+> }
+> ```
+>
+> `swtch` is written in assembly in `swtch.S`:
+>
+> ```asm
+> # Context switch
+> #
+> #   void swtch(struct context *old, struct context *new);
+> #
+> # Save current registers in old. Load from new.
+>
+>
+> .globl swtch
+> swtch:
+>         sd ra, 0(a0)
+>         sd sp, 8(a0)
+>         sd s0, 16(a0)
+>         sd s1, 24(a0)
+>         sd s2, 32(a0)
+>         sd s3, 40(a0)
+>         sd s4, 48(a0)
+>         sd s5, 56(a0)
+>         sd s6, 64(a0)
+>         sd s7, 72(a0)
+>         sd s8, 80(a0)
+>         sd s9, 88(a0)
+>         sd s10, 96(a0)
+>         sd s11, 104(a0)
+>
+>         ld ra, 0(a1)
+>         ld sp, 8(a1)
+>         ld s0, 16(a1)
+>         ld s1, 24(a1)
+>         ld s2, 32(a1)
+>         ld s3, 40(a1)
+>         ld s4, 48(a1)
+>         ld s5, 56(a1)
+>         ld s6, 64(a1)
+>         ld s7, 72(a1)
+>         ld s8, 80(a1)
+>         ld s9, 88(a1)
+>         ld s10, 96(a1)
+>         ld s11, 104(a1)
+>
+>         ret
+> ```
+>
+> `ret` will return to the address in register `ra`, and `ra` has been set by `ld ra, 0(a1)`.
+>
+> `a1` stores the address of `struct context new`, which is `&p->context` in the C code. `0(a1)` is the value of `context.ra`, shown in the definition of `struct context`.
+>
+> Therefore, `ra` is now loaded with the address of what has been saved in `context.ra`, which is the address of `forkret()`. The code will now jump to `forkret()`:
+>
+> ```C
+> // A fork child's very first scheduling by scheduler()
+> // will swtch to forkret.
+> void
+> forkret(void)
+> {
+>   /* Existing code ... */
+>   // return to user space, mimicing usertrap()'s return.
+>   prepare_return();
+>   uint64 satp = MAKE_SATP(p->pagetable);
+>   uint64 trampoline_userret = TRAMPOLINE + (userret - trampoline);
+>   ((void (*)(uint64))trampoline_userret)(satp);
+> }
+> ```
+>
+> `forkret()` will jump to `prepare_return()` to mimic `usertrap()`'s return, to enter user space.
+>
+> The initialization of every process will thus happen here in `prepare_return()`.
+
+### Trap from Kernel Space
+
+We can see from the previous demonstration that once entering or initializing in kernel space, register `stvec` will be set to `kernelvec`, which means interrupts and traps happening during kernel space will be sent to `kernelvec` in `kernelvec.S`:
+
+```asm
+        #
+        # interrupts and exceptions while in supervisor
+        # mode come here.
+        #
+        # the current stack is a kernel stack.
+        # push registers, call kerneltrap().
+        # when kerneltrap() returns, restore registers, return.
+        #
+.globl kerneltrap
+.globl kernelvec
+.align 4
+kernelvec:
+        # make room to save registers.
+        addi sp, sp, -256
+
+        # save caller-saved registers.
+        sd ra, 0(sp)
+        # sd sp, 8(sp)
+        sd gp, 16(sp)
+        sd tp, 24(sp)
+        sd t0, 32(sp)
+        sd t1, 40(sp)
+        sd t2, 48(sp)
+        sd a0, 72(sp)
+        sd a1, 80(sp)
+        sd a2, 88(sp)
+        sd a3, 96(sp)
+        sd a4, 104(sp)
+        sd a5, 112(sp)
+        sd a6, 120(sp)
+        sd a7, 128(sp)
+        sd t3, 216(sp)
+        sd t4, 224(sp)
+        sd t5, 232(sp)
+        sd t6, 240(sp)
+
+        # call the C trap handler in trap.c
+        call kerneltrap
+```
+
+Since `kernelvec` is only triggered when in kernel space, so we can rely on `satp` to point to the kernel page table, and `sp` to point to a valid kernel stack.
+
+> `kernelvec` stores all registers in the stack, but `uservec` stores them in the trapframe, that's because at the moment of traps happening in the user space:
+>
+> - `sp` points to the user's stack in the user process's address space, it's not trustworthy
+> - We don't yet have access to the kernel stack of the current user process, it's stored in the trapframe
+>
+> For more details about address space, go to [Chapter 2: Address Space](#address-space).
+
+`kernelvec` pushes all 32 registers in the stack of interrupted kernel thread, and then calls `kerneltrap()`, a C function in `trap.c` to deal with traps from kernel space:
+
+> If the trap causes a switch to a different thread, the trap will actually return from the stack of the new thread, leaving the interrupted thread's saved registers safely on its stack.
+
+`kerneltrap()` is only designed for one type of trap, device interrupt. It will call `devintr()` to deal with it.
+
+If the trap is not device interrupt, it must be an exception and due to a bug in the kernel code, such as the kernel code is trying to use an invalid pointer. In that case, there's no way to recover from that situation. So it calls `panic()` and halts.
+
+```C
+// interrupts and exceptions from kernel code go here via kernelvec,
+// on whatever the current kernel stack is.
+void
+kerneltrap()
+{
+  int which_dev = 0;
+  uint64 sepc = r_sepc();
+  uint64 sstatus = r_sstatus();
+  uint64 scause = r_scause();
+
+  if((sstatus & SSTATUS_SPP) == 0)
+    panic("kerneltrap: not from supervisor mode");
+  if(intr_get() != 0)
+    panic("kerneltrap: interrupts enabled");
+
+  if((which_dev = devintr()) == 0){
+    // interrupt or trap from an unknown source
+    printf("scause=0x%lx sepc=0x%lx stval=0x%lx\n", scause, r_sepc(), r_stval());
+    panic("kerneltrap");
+  }
+
+  // give up the CPU if this is a timer interrupt.
+  if(which_dev == 2 && myproc() != 0)
+    yield();
+
+  // the yield() may have caused some traps to occur,
+  // so restore trap registers for use by kernelvec.S's sepc instruction.
+  w_sepc(sepc);
+  w_sstatus(sstatus);
+}
+```
+
+`kerneltrap()` will return to `kernelvec.S` again to continue executing. `kernelvec` restores all registers and clears the stack, and then return to kernel code who caused the trap:
+
+```asm
+        # restore registers.
+        ld ra, 0(sp)
+        # ld sp, 8(sp)
+        ld gp, 16(sp)
+        # not tp (contains hartid), in case we moved CPUs
+        ld t0, 32(sp)
+        ld t1, 40(sp)
+        ld t2, 48(sp)
+        ld a0, 72(sp)
+        ld a1, 80(sp)
+        ld a2, 88(sp)
+        ld a3, 96(sp)
+        ld a4, 104(sp)
+        ld a5, 112(sp)
+        ld a6, 120(sp)
+        ld a7, 128(sp)
+        ld t3, 216(sp)
+        ld t4, 224(sp)
+        ld t5, 232(sp)
+        ld t6, 240(sp)
+
+        addi sp, sp, 256
+
+        # return to whatever we were doing in the kernel.
+        sret
+```
+
 ## System Calls Arguments
 
 > **SYSTEM CALLS ARGUMENTS**
@@ -2239,7 +3308,7 @@ This means that once copyinstr has the physical address (`pa0`), it can safely c
 
 # Reference
 
-## RISC-V assembly
+## RISC-V Assembly
 
 > **RISC-V ASSEMBLY**
 >
@@ -2283,6 +3352,10 @@ a0 Register:
 ```
 
 Therefore, `a0` now holds the value of `0x1000`.
+
+## RISC-V Registers
+
+![WIKIReferenceRegisters](https://github.com/user-attachments/assets/e9b48fea-df79-4cee-81d7-b3082f343924)
 
 ## Array of Function Pointers
 
