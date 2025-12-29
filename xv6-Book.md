@@ -2206,6 +2206,8 @@ The following registers are the most important ones in trap handling, and only c
 - `SPIE` stores the value of `SIE` when a trap occurs, and restores into `SIE` when `sret` executes.
 - `SPP` records the value of privilege level before entering supervisor mode.
 
+> Go to [Reference: RISC-V Registers](#risc-v-registers) for more information.
+
 ## Trap Handling Procedure
 
 ### Hardware
@@ -2387,7 +2389,7 @@ We can use the value in `a0` as the base of the trapframe from now.
 
 Until now, all 32 user registers except `a0` and `x0` are stored in the process's trapframe. `x0` is always 0, so there's no need to save it.
 
-> See [Reference: Registers]() for more information about RISC-V registers.
+> See [Reference: RISC-V Registers](#risc-v-registers) for more information about RISC-V registers.
 
 ```asm
 	# save the user a0 in p->trapframe->a0
