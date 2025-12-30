@@ -3310,6 +3310,16 @@ This means that once copyinstr has the physical address (`pa0`), it can safely c
 
 # Reference
 
+## RISC-V Base Instruction Format
+
+In the base RV32I ISA, there are four core instruction formats (R/I/S/U):
+
+![WIKIReferenceEncoding](https://github.com/user-attachments/assets/f7f13c51-35f6-4b31-8710-b58060792023)
+
+All are a fixed 32 bits in length. The base ISA has `IALIGN=32`, meaning that instructions must be aligned on a four-byte boundary in memory.
+
+The RISC-V ISA keeps the source (`rs1` and `rs2`) and destination (`rd`) registers at the same position in all formats to simplify decoding.
+
 ## RISC-V Assembly
 
 > **RISC-V ASSEMBLY**
@@ -3336,6 +3346,38 @@ addi a1, a1, 1
 
 This is to add immediate value `0x1` to `a1`, and stores the result in `a1`.
 
+### Common RISC-V Instructions
+
+> `rd`: Destination Register
+
+#### Arithmetic
+
+- `addi rd, rs1, imm` - Add immediate
+- `addiw` - Add immediate word (32-bit, sign-extend)
+- `add`/`sub` - Register arithmetic
+- `li rd, imm` - Load immediate (pseudo-instruction)
+
+#### Memory Operations
+
+- `ld rd, offset(rs1)` - Load doubleword (64-bit)
+- `lw` - Load word (32-bit)
+- `sd rs2, offset(rs1)` - Store doubleword
+- `sw` - Store word
+
+#### Control Flow
+
+- `jal rd, target` - Jump and link (save PC+4 to rd)
+- `jalr rd, offset(rs1)` - Jump and link register
+- `ret` - Return (pseudo for `jalr x0, 0(ra)`)
+- `beq`/`bne`/`blt`/`bge` - Conditional branches
+
+> What does "Jump and link" mean?
+>
+> - Jump: PC ← target address
+> - Link: `rd` ← PC + 4 (save return address)
+>
+> The "link" creates a link back to the calling code by saving where to return to.
+
 ### `lui`: Load Upper Immediate
 
 RISC-V instructions are all fixed at 32 bits in length. This creates a problem: how do you load a full 32-bit constant (like a memory address) into a register when the instruction itself is only 32 bits long? There isn't enough space to encode both the operation (e.g., "load this value") and the entire 32-bit value.
@@ -3358,6 +3400,76 @@ Therefore, `a0` now holds the value of `0x1000`.
 ## RISC-V Registers
 
 ![WIKIReferenceRegisters](https://github.com/user-attachments/assets/e9b48fea-df79-4cee-81d7-b3082f343924)
+
+- a0-a7 (x10-x17): Function arguments & return values
+  - a0-a1: Also used for return values
+  - Caller-saved (volatile)
+- ra (x1): Return address
+- sp (x2): Stack pointer (always points to top of stack)
+- s0/fp (x8): Frame pointer (saved register, also called s0)
+- s1-s11: Saved registers (callee must preserve)
+- t0-t6: Temporary registers (caller-saved)
+- zero (x0): Hard-wired to 0
+
+Registers saving responsibility:
+
+```
+Caller-saved: a0-a7, t0-t6, ra
+Callee-saved: s0-s11, sp
+```
+
+## RISC-V Stack Frame
+
+A typical RISC-V stack frame grows downward (toward lower addresses):
+
+![WIKIReferenceStackFrame](https://github.com/user-attachments/assets/52262f89-e802-45f8-8f9d-bf71a36d6eb1)
+
+For example, consider the following function:
+
+```C
+int
+g (int x)
+{
+  return x + 3;
+}
+```
+
+In its assembly code:
+
+```asm
+int
+g (int x)
+{
+   0:	1141                	addi	sp,sp,-16
+   2:	e406                	sd	ra,8(sp)
+   4:	e022                	sd	s0,0(sp)
+   6:	0800                	addi	s0,sp,16
+  return x + 3;
+}
+   8:	250d                	addiw	a0,a0,3
+   a:	60a2                	ld	ra,8(sp)
+   c:	6402                	ld	s0,0(sp)
+   e:	0141                	addi	sp,sp,16
+  10:	8082                	ret
+```
+
+Prologue (function entry):
+
+```asm
+0:  1141        addi sp,sp,-16      # Allocate 16 bytes on stack
+2:  e406        sd   ra,8(sp)       # Save return address at sp+8
+4:  e022        sd   s0,0(sp)       # Save frame pointer at sp+0
+6:  0800        addi s0,sp,16       # Set new frame pointer
+```
+
+Epilogue (function exit):
+
+```asm
+a:  60a2        ld   ra,8(sp)       # Restore return address
+c:  6402        ld   s0,0(sp)       # Restore frame pointer
+e:  0141        addi sp,sp,16       # Deallocate stack frame
+10: 8082        ret                 # Return (jr ra)
+```
 
 ## Array of Function Pointers
 
