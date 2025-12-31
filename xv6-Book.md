@@ -3305,12 +3305,6 @@ In xv6, the kernel’s page table is set up so that every physical address in RA
 This means that once copyinstr has the physical address (`pa0`), it can safely copy bytes from `(char *)(pa0 + offset)` to the kernel buffer `dst`. The kernel does not need to switch page tables or do anything special; it can just dereference the pointer and copy the data./ return values
 x12-17 | a2-7 | caller | function arguments
 
-## Traps and Trampoline
-
-> **TRAPS AND TRAMPOLINE**
->
-> ![egg rice](https://https://github.com/user-attachments/assets/48cb1764-23f4-470e-a8e4-2a5b60c62d8e)
-
 # Reference
 
 ## RISC-V Base Instruction Format
