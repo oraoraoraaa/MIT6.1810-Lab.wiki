@@ -2237,3 +2237,485 @@ addr2line -e kernel/kernel
 ```
 
 The output return addresses correctly point to the place where a system call should return. See [xv6-Book#systemcall-procedure](https://github.com/oraoraoraaa/MIT6.1810-Lab/wiki/xv6-Book#systemcall-procedure) for details.
+
+## Alarm
+
+> **ORIGINAL INSTRUCTIONS**
+>
+> In this exercise you'll add a feature to xv6 that periodically alerts a process as it uses CPU time. This might be useful for compute-bound processes that want to limit how much CPU time they chew up, or for processes that want to compute but also want to take some periodic action. More generally, you'll be implementing a primitive form of user-level interrupt/fault handlers; you could use something similar to handle page faults in the application, for example. Your solution is correct if it passes alarmtest and `usertests -q`.
+>
+> You should add a new `sigalarm(interval, handler)` system call. If an application calls `sigalarm(n, fn)`, then after every n "ticks" of CPU time that the program consumes, the kernel should cause application function `fn` to be called. When `fn` returns, the application should resume where it left off. A tick is a fairly arbitrary unit of time in xv6, determined by how often a hardware timer generates interrupts. If an application calls `sigalarm(0, 0)`, the kernel should stop generating periodic alarm calls.
+>
+> You'll find a file `user/alarmtest.c` in your xv6 repository. Add it to the `Makefile`. It won't compile correctly until you've added `sigalarm` and `sigreturn` system calls (see below).
+>
+> `alarmtest` calls `sigalarm(2, periodic)` in `test0` to ask the kernel to force a call to `periodic()` every 2 ticks, and then spins for a while. You can see the assembly code for `alarmtest` in `user/alarmtest.asm`, which may be handy for debugging. Your solution is correct when `alarmtest` produces output like this and `usertests -q` also runs correctly:
+>
+> ```sh
+> $ alarmtest
+> test0 start
+> ........alarm!
+> test0 passed
+> test1 start
+> ...alarm!
+> ..alarm!
+> ...alarm!
+> ..alarm!
+> ...alarm!
+> ..alarm!
+> ...alarm!
+> ..alarm!
+> ...alarm!
+> ..alarm!
+> test1 passed
+> test2 start
+> ................alarm!
+> test2 passed
+> test3 start
+> test3 passed
+> $ usertests -q
+> ...
+> ALL TESTS PASSED
+> $
+> ```
+>
+> When you're done, your solution will be only a few lines of code, but it may be tricky to get it right. We'll test your code with the version of `alarmtest.c` in the original repository. You can modify `alarmtest.c` to help you debug, but make sure the original `alarmtest` says that all the tests pass.
+>
+> **test0: invoke handler**
+>
+> Get started by modifying the kernel to jump to the alarm handler in user space, which will cause `test0` to print "alarm!". Don't worry yet what happens after the "alarm!" output; it's OK for now if your program crashes after printing "alarm!". Here are some hints:
+>
+> - You'll need to modify the `Makefile` to cause `alarmtest.c` to be compiled as an xv6 user program.
+>
+> - The right declarations to put in `user/user.h` are:
+>
+> ```C
+> int sigalarm(int ticks, void (*handler)());
+> int sigreturn(void);
+> ```
+>
+> - Update `user/usys.pl` (which generates `user/usys.S`), `kernel/syscall.h`, and `kernel/syscall.c` to allow `alarmtest` to invoke the `sigalarm` and `sigreturn` system calls.
+>
+> - For now, your `sys_sigreturn` should just return zero.
+>
+> - Your `sys_sigalarm()` should store the alarm interval and the pointer to the handler function in new fields in the proc structure (in `kernel/proc.h`).
+>
+> - You'll need to keep track of how many ticks have passed since the last call (or are left until the next call) to a process's alarm handler; you'll need a new field in `struct proc` for this too. You can initialize `proc` fields in `allocproc()` in `proc.c`.
+>
+> - Every tick, the hardware clock forces an interrupt, which is handled in `usertrap()` in `kernel/trap.c`.
+>
+> - You only want to manipulate a process's alarm ticks if there's a timer interrupt; you want something like
+>
+> ```C
+> if(which_dev == 2) ...
+> ```
+>
+> - Only invoke the alarm function if the process has a timer outstanding. Note that the address of the user's alarm function might be 0 (e.g., in `user/alarmtest.asm`, periodic is at address 0).
+>
+> - You'll need to modify `usertrap()` so that when a process's alarm interval expires, the user process executes the handler function. When a trap on the RISC-V returns to user space, what determines the instruction address at which user-space code resumes execution?
+>
+> - It will be easier to look at traps with `gdb` if you tell `qemu` to use only one CPU, which you can do by running
+>
+> ```sh
+> make CPUS=1 qemu-gdb
+> ```
+>
+> - You've succeeded if alarmtest prints "alarm!".
+
+### Overview - `test0`
+
+1. `test0()` invokes `sigalarm` system call with arguments `tick` and `handler`
+
+```C
+// tests whether the kernel calls
+// the alarm handler even a single time.
+void
+test0 ()
+{
+  int i;
+  printf ("test0 start\n");
+  count = 0;
+  sigalarm (2, periodic);
+  for (i = 0; i < 1000 * 500000; i++)
+    {
+      if ((i % 1000000) == 0)
+        write (2, ".", 1);
+      if (count > 0)
+        break;
+    }
+  sigalarm (0, 0);
+  if (count > 0)
+    {
+      printf ("test0 passed\n");
+    }
+  else
+    {
+      printf ("\ntest0 failed: the kernel never called the alarm handler\n");
+    }
+}
+```
+
+2. `sys_sigalarm` sets the alarm and return. After return, it comes back to `test0` and enter a very long loop to wait for invoke
+
+3. `usertrap()` checks alarm condition everytime a timer interrupt occurs, and jump to the handler `periodic`
+
+4. Handler `periodic()` prints "alarm!" and calls `sigreturn()`, but right now `sys_sigreturn()` only returns 0, so the program will exit with an error code -1. But that marks the success of this step
+
+```C
+void
+periodic ()
+{
+  s11_var = ~S11_CHECKVAL;
+  count = count + 1;
+  printf ("alarm!\n");
+  sigreturn ();
+  printf ("oops, sigreturn returned!\n");
+  exit (1);
+}
+```
+
+### Implementation - `test0`
+
+#### Add System Call `sys_sigalarm` and `sys_sigreturn` and Make `alarmtest.c`
+
+Create a new file `kernel/sysalarm.c`:
+
+```C
+// kernel/sysalarm.c
+
+#include "types.h"
+#include "riscv.h"
+#include "defs.h"
+#include "param.h"
+#include "memlayout.h"
+#include "spinlock.h"
+#include "proc.h"
+#include "vm.h"
+
+uint64
+sys_sigalarm (void)
+{
+  panic("Success.\n");
+  return 0;
+}
+
+uint64
+sys_sigreturn (void)
+{
+  return 0;
+}
+```
+
+Define system call number in `kernel/syscall.h`:
+
+```C
+// kernel/syscall.h
+
+// System call numbers
+#define SYS_fork 1
+#define SYS_exit 2
+#define SYS_wait 3
+#define SYS_pipe 4
+#define SYS_read 5
+#define SYS_kill 6
+#define SYS_exec 7
+#define SYS_fstat 8
+#define SYS_chdir 9
+#define SYS_dup 10
+#define SYS_getpid 11
+#define SYS_sbrk 12
+#define SYS_pause 13
+#define SYS_uptime 14
+#define SYS_open 15
+#define SYS_write 16
+#define SYS_mknod 17
+#define SYS_unlink 18
+#define SYS_link 19
+#define SYS_mkdir 20
+#define SYS_close 21
+#define SYS_sigalarm 22
+#define SYS_sigreturn 23
+```
+
+Configure `kernel/syscall.c`:
+
+```C
+// kernel/syscall.c
+
+/* Existing code ... */
+
+extern uint64 sys_sigalarm (void);
+extern uint64 sys_sigreturn (void);
+
+// An array mapping syscall numbers from syscall.h
+// to the function that handles the system call.
+static uint64 (*syscalls[]) (void)
+    = { [SYS_fork] sys_fork,          [SYS_exit] sys_exit,
+        [SYS_wait] sys_wait,          [SYS_pipe] sys_pipe,
+        [SYS_read] sys_read,          [SYS_kill] sys_kill,
+        [SYS_exec] sys_exec,          [SYS_fstat] sys_fstat,
+        [SYS_chdir] sys_chdir,        [SYS_dup] sys_dup,
+        [SYS_getpid] sys_getpid,      [SYS_sbrk] sys_sbrk,
+        [SYS_pause] sys_pause,        [SYS_uptime] sys_uptime,
+        [SYS_open] sys_open,          [SYS_write] sys_write,
+        [SYS_mknod] sys_mknod,        [SYS_unlink] sys_unlink,
+        [SYS_link] sys_link,          [SYS_mkdir] sys_mkdir,
+        [SYS_close] sys_close,        [SYS_sigalarm] sys_sigalarm,
+        [SYS_sigreturn] sys_sigreturn };
+```
+
+Now the kernel side is ready, configure the user side.
+
+In `usys.pl`, add entries for `sigalarm` and `sigreturn`:
+
+```C
+// user/usys.pl
+
+/* Existing code ... */
+
+entry("sigalarm");
+entry("sigreturn");
+```
+
+Define the functions in `user/user.h`:
+
+```C
+// system calls
+int fork (void);
+int exit (int) __attribute__ ((noreturn));
+int wait (int *);
+int pipe (int *);
+int write (int, const void *, int);
+int read (int, void *, int);
+int close (int);
+int kill (int);
+int exec (const char *, char **);
+int open (const char *, int);
+int mknod (const char *, short, short);
+int unlink (const char *);
+int fstat (int fd, struct stat *);
+int link (const char *, const char *);
+int mkdir (const char *);
+int chdir (const char *);
+int dup (int);
+int getpid (void);
+char *sys_sbrk (int, int);
+int pause (int);
+int uptime (void);
+int sigalarm (int ticks, void (*handler) ());
+int sigreturn (void);
+```
+
+Finally, in `MakeFile`, add entry to compile `kernel/sysalarm.c`:
+
+```m
+OBJS = \
+  $K/entry.o \
+  $K/kalloc.o \
+  $K/string.o \
+  $K/main.o \
+  $K/vm.o \
+  $K/proc.o \
+  $K/swtch.o \
+  $K/trampoline.o \
+  $K/trap.o \
+  $K/sysalarm.o \
+  $K/syscall.o \
+  $K/sysproc.o \
+  $K/bio.o \
+  $K/fs.o \
+  $K/log.o \
+  $K/sleeplock.o \
+  $K/file.o \
+  $K/pipe.o \
+  $K/exec.o \
+  $K/sysfile.o \
+  $K/kernelvec.o \
+  $K/plic.o \
+  $K/virtio_disk.o
+```
+
+After the above steps, try to run `alarmtest`, we should get a panic message "Success."
+
+#### Add Alarm-Related Parameters to `struct proc` and Initialize
+
+Define `alarm_tick`, `alarm_tick_remaining` and `handler` in `struct proc`:
+
+```C
+// kernel/proc.h
+
+// Per-process state
+struct proc
+{
+  struct spinlock lock;
+
+  // p->lock must be held when using these:
+  enum procstate state; // Process state
+  void *chan;           // If non-zero, sleeping on chan
+  int killed;           // If non-zero, have been killed
+  int xstate;           // Exit status to be returned to parent's wait
+  int pid;              // Process ID
+
+  // wait_lock must be held when using this:
+  struct proc *parent; // Parent process
+
+  // these are private to the process, so p->lock need not be held.
+  uint64 kstack;               // Virtual address of kernel stack
+  uint64 sz;                   // Size of process memory (bytes)
+  pagetable_t pagetable;       // User page table
+  struct trapframe *trapframe; // data page for trampoline.S
+  struct context context;      // swtch() here to run process
+  struct file *ofile[NOFILE];  // Open files
+  struct inode *cwd;           // Current directory
+  char name[16];               // Process name (debugging)
+
+  int alarm_tick;
+  int alarm_tick_remaining;
+  uint64 alarm_handler;
+};
+```
+
+Initialize alarm as disabled by setting them to -1 upon allocation of every process:
+
+```C
+// kernel/proc.c
+
+/* Existing code ... */
+
+// Look in the process table for an UNUSED proc.
+// If found, initialize state required to run in the kernel,
+// and return with p->lock held.
+// If there are no free procs, or a memory allocation fails, return 0.
+static struct proc *
+allocproc (void)
+{
+  struct proc *p;
+
+  /* Existing code ... */
+
+  // Initialize alarm as disabled
+  p->alarm_tick_remaining = -1;
+  p->alarm_handler = -1;
+  p->alarm_tick = -1;
+
+  /* Existing code ... */
+
+  return p;
+}
+
+/* Existing code ... */
+
+```
+
+#### Implement `sys_sigalarm`
+
+```C
+// kernel/sysalarm.c
+
+#include "types.h"
+#include "riscv.h"
+#include "defs.h"
+#include "param.h"
+#include "memlayout.h"
+#include "spinlock.h"
+#include "proc.h"
+#include "vm.h"
+
+uint64
+sys_sigalarm (void)
+{
+  int tick;
+  uint64 handler;
+  struct proc *p = myproc ();
+
+  argint (0, &tick);
+  argaddr (1, &handler);
+
+  if (tick == 0 && handler == 0)
+    {
+      // disable alarm
+      p->alarm_tick = -1;
+      p->alarm_handler = -1;
+      p->alarm_tick_remaining = -1;
+      return 0;
+    }
+
+  p->alarm_tick = tick;
+  p->alarm_tick_remaining = tick;
+  p->alarm_handler = handler;
+
+  return 0;
+}
+
+uint64
+sys_sigreturn (void)
+{
+  return 0;
+}
+
+```
+
+When `sys_sigalarm()` returns, the process will have alarm set properly. Now the last thing to do is to check alarm condition and jump to the handler upon every timer interrupt in `usertrap()`:
+
+```C
+// kernel/trap.c: usertrap()
+
+/* Existing code ... */
+
+  else if ((which_dev = devintr ()) != 0)
+    {
+      if (which_dev == 2 && p->alarm_tick_remaining != -1)
+        {
+          // alarm
+          if (p->alarm_tick_remaining > 0)
+            {
+              p->alarm_tick_remaining--; // pass
+            }
+          else
+            {
+              // call handler
+              p->trapframe->epc = p->alarm_handler;
+              p->alarm_tick_remaining = p->alarm_tick;
+            }
+        }
+      else
+        {
+          // ok
+        }
+    }
+
+/* Existing code ... */
+```
+
+By overwriting `p->trapframe->epc` with the address of the handler, `prepare_return()` will write the handler's address to register `sepc`:
+
+```C
+// kernel/trap.c
+
+void
+prepare_return (void)
+{
+  struct proc *p = myproc ();
+
+  /* Existing code ... */
+
+  // set S Exception Program Counter to the saved user pc.
+  w_sepc (p->trapframe->epc);
+}
+```
+
+And trampoline eventually goes to the handler when executing `sret`. For more details, see [xv6-Book#trap-handling-procedure](https://github.com/oraoraoraaa/MIT6.1810-Lab/wiki/xv6-Book#trap-handling-procedure).
+
+Since the program goes to `periodic()` when the tick triggers, and `periodic()` calls `sigreturn()` and it returns 0, we end up with an error message and an error code -1.
+
+```C
+void
+periodic ()
+{
+  s11_var = ~S11_CHECKVAL;
+  count = count + 1;
+  printf ("alarm!\n");
+  sigreturn ();
+  printf ("oops, sigreturn returned!\n");
+  exit (1);
+}
+```
