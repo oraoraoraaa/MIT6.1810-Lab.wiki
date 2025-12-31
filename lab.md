@@ -24,6 +24,10 @@ The document links directly to the actual code of xv6. Make sure you are in the 
 
   -- [Use superpages](#use-superpages)
 
+- [Lab: Traps](#lab-traps)
+
+  -- [Backtrace](#backtrace)
+
 # Lab: System Call
 
 ## Sandbox a Command
@@ -2033,3 +2037,203 @@ It will clear `*pte_l1` first, and then iteratly allocate a new regular page, do
 The following graph shows the detailed progress of superpage demotion:
 
 ![WIKILabPgtblDemotion](https://github.com/user-attachments/assets/043d6ba3-222f-452e-bb50-8e45d963686f)
+
+# Lab: Traps
+
+## Backtrace
+
+> **BACKTRACE**
+>
+> ![]()
+>
+> **ORIGINAL INSTRUCTIONS**
+>
+> For debugging it is often useful to have a backtrace: a list of the function calls on the stack above the point at which the error occurred. To help with backtraces, the compiler generates machine code that maintains a stack frame on the stack corresponding to each function in the current call chain. Each stack frame consists of the return address and a "frame pointer" to the caller's stack frame. Register `s0` contains a pointer to the current stack frame (it actually points to the the address of the saved return address on the stack plus 8). Your `backtrace` should use the frame pointers to walk up the stack and print the saved return address in each stack frame.
+>
+> Implement a `backtrace()` function in `kernel/printf.c`. Insert a call to this function in `sys_pause`, and then run `bttest`, which calls `sys_pause`. Your output should be a list of return addresses with this form (but the numbers will likely be different):
+>
+> ```sh
+> backtrace:
+> 0x0000000080002cda
+> 0x0000000080002bb6
+> 0x0000000080002898
+> ```
+>
+> After `bttest` exit qemu. In a terminal window: run `addr2line -e kernel/kernel` (or `riscv64-unknown-elf-addr2line -e kernel/kernel`) and cut-and-paste the addresses from your backtrace, like this:
+>
+> ```sh
+> $ addr2line -e kernel/kernel
+> 0x0000000080002de2
+> 0x0000000080002f4a
+> 0x0000000080002bfc
+> Ctrl-D
+> ```
+>
+> You should see something like this:
+>
+> ```sh
+> kernel/sysproc.c:74
+> kernel/syscall.c:224
+> kernel/trap.c:85
+> ```
+>
+> Some hints:
+>
+> - Add the prototype for your `backtrace()` to `kernel/defs.h` so that you can invoke backtrace in `sys_pause`.
+>
+> - The GCC compiler stores the frame pointer of the currently executing function in the register `s0`. In the section marked by `#ifndef __ASSEMBLER__ ... #endif`, add the following function to `kernel/riscv.h`:
+>
+> ```C
+> static inline uint64
+> r_fp()
+> {
+>   uint64 x;
+>   asm volatile("mv %0, s0" : "=r" (x) );
+>   return x;
+> }
+> ```
+>
+> and call this function in `backtrace` to read the current frame pointer. `r_fp()` uses [in-line assembly](https://gcc.gnu.org/onlinedocs/gcc/Using-Assembly-Language-with-C.html) to read `s0`.
+>
+> - These [notes](https://github.com/oraoraoraaa/MIT6.1810-Lab/wiki/xv6-Book#risc-v-stack-frame) have a picture of the layout of stack frames. Note that the return address lives at a fixed offset (-8) from the frame pointer of a stackframe, and that the saved frame pointer lives at fixed offset (-16) from the frame pointer.
+>
+> - Your `backtrace()` will need a way to recognize that it has seen the last stack frame, and should stop. A useful fact is that the memory allocated for each kernel stack consists of a single page-aligned page, so that all the stack frames for a given stack are on the same page. You can use `PGROUNDDOWN(fp)` (see` kernel/riscv.h`) to identify the page that a frame pointer refers to.
+>
+> Once your backtrace is working, call it from `panic` in `kernel/printf.c` so that you see the kernel's backtrace when it panics.
+
+### Overview
+
+![WIKILabTrapsBacktrace](https://github.com/user-attachments/assets/d56df254-8d57-46aa-ba29-56e655b04155)
+
+Note that `fp - 8` and `fp - 16` means BYTE OFFSET in the above figure. While implementing in code, if `fp` is defined as a pointer, make sure the pointer arithmetic doesn't go wrong.
+
+For example, if `fp` is defined as `uint64*`, then return address should be in `fp - 1`, and saved frame pointer should be in `fp - 2`.
+
+### Implementation Steps
+
+#### Step 1: Configure the `sys_pause`
+
+Define `backtrace()` in `kernel/printf.c`, and declare prototype in `kernel/defs.h`:
+
+```C
+// kernel/printf.c
+
+void
+backtrace ()
+{
+  printf("Success.\n");
+}
+
+// kernel/defs.h
+
+// printf.c
+int printf (char *, ...) __attribute__ ((format (printf, 1, 2)));
+void backtrace ();
+void panic (char *) __attribute__ ((noreturn));
+void printfinit (void);
+
+```
+
+Make `sys_pause` to call `backtrace()`:
+
+```C
+// kernel/sysproc.c
+
+uint64
+sys_pause (void)
+{
+  int n;
+  uint ticks0;
+
+  backtrace ();
+
+  argint (0, &n);
+  if (n < 0)
+    n = 0;
+  acquire (&tickslock);
+  ticks0 = ticks;
+  while (ticks - ticks0 < n)
+    {
+      if (killed (myproc ()))
+        {
+          release (&tickslock);
+          return -1;
+        }
+      sleep (&ticks, &tickslock);
+    }
+  release (&tickslock);
+  return 0;
+}
+```
+
+Then try to run `bttest`, you should see a "Success." output in the terminal.
+
+#### Step 2: Implement `backtrace()`
+
+Add function provided to read `fp` in `kernel/riscv.h`:
+
+```C
+// kernel/riscv.h
+
+static inline uint64
+r_fp ()
+{
+  uint64 x;
+  asm volatile ("mv %0, s0" : "=r"(x));
+  return x;
+}
+```
+
+Implement `backtrace()`:
+
+```C
+void
+backtrace ()
+{
+  uint64 *fp = (uint64 *)r_fp ();
+  uint64 *ra;
+
+  while (1)
+    {
+      ra = fp - 1;
+      printf ("%p\n", (void *)*ra); // return address
+      if (PGROUNDDOWN ((uint64)fp) != PGROUNDDOWN ((uint64)(*(fp - 2))))
+        break;
+      fp = (uint64 *)*(fp - 2);
+    }
+}
+```
+
+Note the pointer arithmetic.
+
+### Result
+
+The output in qemu is like:
+
+```sh
+xv6 kernel is booting
+
+hart 2 starting
+hart 1 starting
+init: starting sh
+$ bttest
+0x0000000080001e4a
+0x0000000080001d38
+0x0000000080001ac2
+$ QEMU: Terminated
+```
+
+And the output in another terminal window is like:
+
+```sh
+addr2line -e kernel/kernel
+
+0x0000000080001e4a
+/home/rin/Local/Github/MIT6.1810-Lab/xv6-OS/kernel/sysproc.c:77
+0x0000000080001d38
+/home/rin/Local/Github/MIT6.1810-Lab/xv6-OS/kernel/syscall.c:141 (discriminator 1)
+0x0000000080001ac2
+/home/rin/Local/Github/MIT6.1810-Lab/xv6-OS/kernel/trap.c:80
+```
+
+The output return addresses correctly point to the place where a system call should return. See [xv6-Book#systemcall-procedure](https://github.com/oraoraoraaa/MIT6.1810-Lab/wiki/xv6-Book#systemcall-procedure) for details.
