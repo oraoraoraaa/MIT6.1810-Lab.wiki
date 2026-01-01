@@ -2280,7 +2280,7 @@ The output return addresses correctly point to the place where a system call sho
 >
 > When you're done, your solution will be only a few lines of code, but it may be tricky to get it right. We'll test your code with the version of `alarmtest.c` in the original repository. You can modify `alarmtest.c` to help you debug, but make sure the original `alarmtest` says that all the tests pass.
 >
-> **test0: invoke handler**
+> **`test0`: invoke handler**
 >
 > Get started by modifying the kernel to jump to the alarm handler in user space, which will cause `test0` to print "alarm!". Don't worry yet what happens after the "alarm!" output; it's OK for now if your program crashes after printing "alarm!". Here are some hints:
 >
@@ -2320,6 +2320,21 @@ The output return addresses correctly point to the place where a system call sho
 > ```
 >
 > - You've succeeded if alarmtest prints "alarm!".
+>
+> **`test1/test2()/test3()`: resume interrupted code**
+>
+> Chances are that `alarmtest` crashes in `test0` or `test1` after it prints "alarm!", or that `alarmtest` (eventually) prints "test1 failed", or that `alarmtest` exits without printing "test1 passed". To fix this, you must ensure that, when the alarm handler is done, control returns to the instruction at which the user program was originally interrupted by the timer interrupt. You must ensure that the register contents are restored to the values they held at the time of the interrupt, so that the user program can continue undisturbed after the alarm. Finally, you should "re-arm" the alarm counter after each time it goes off, so that the handler is called periodically.
+>
+> As a starting point, we've made a design decision for you: user alarm handlers are required to call the sigreturn system call when they have finished. Have a look at periodic in alarmtest.c for an example. This means that you can add code to `usertrap` and `sys_sigreturn` that cooperate to cause the user process to resume properly after it has handled the alarm.
+>
+> Some hints:
+>
+> - Your solution will require you to save and restore registers---what registers do you need to save and restore to resume the interrupted code correctly? (Hint: it will be many).
+> - Have `usertrap` save enough state in `struct proc` when the timer goes off that `sigreturn` can correctly return to the interrupted user code.
+> - Prevent re-entrant calls to the handler----if a handler hasn't returned yet, the kernel shouldn't call it again. `test2` tests this.
+> - Make sure to restore `a0`. `sigreturn` is a system call, and its return value is stored in `a0`.
+>
+> Once you pass `test0`, `test1`, `test2`, and `test3` run `usertests -q` to make sure you didn't break any other parts of the kernel.
 
 ### Overview - `test0`
 
@@ -2719,3 +2734,124 @@ periodic ()
   exit (1);
 }
 ```
+
+### Overview - `test1/test2()/test3()`
+
+As we know that when the timer interrupt occurs and the condition meets, `usertrap()` would modify the register `epc` to jump to the handler. Before that, we need to preserve registers' value in order to go back to where user code has been interrupted.
+
+We also don't want the program to re-entry the handler since the handler may takes time to execute and trigger the tick again, which would cause an infinite and disastrous iteration.
+
+### Implementation - `test1/test2()/test3()`
+
+#### Define New Data Structure in `struct proc`
+
+```C
+// kernel/proc.h
+
+/* Existing code ... */
+
+// Per-process state
+struct proc
+{
+
+  /* Existing code ... */
+
+  // alarm
+  int alarm_tick;
+  int alarm_tick_remaining;
+  uint64 alarm_handler;
+  struct trapframe saved_trapframe;
+  int alarm_lock;
+};
+```
+
+`saved_trapframe` stores the trapframe before the `epc` is overwritten in `usertrap()`, and `alarm_lock` should be activated when the process is in the handler function.
+
+Also, we have to modify `kernel/proc.c: allocproc()` to initialize the lock:
+
+```C
+// kernel/proc.c: allocproc()
+
+/* Existing code ... */
+
+  // Initialize alarm as disabled
+  p->alarm_tick_remaining = -1;
+  p->alarm_handler = -1;
+  p->alarm_tick = -1;
+  p->alarm_lock = 0;
+
+/* Existing code ... */
+
+```
+
+#### Modify Jumping Logic in `usertrap()` and Preserve Registers State
+
+`usertrap()` should only jump to the handler when:
+
+1. Alarm has been enabled (`alarm_tick_remaining != -1`)
+2. `alarm_lock` is DISABLED
+3. `alarm_tick_remaining == 0`
+
+When the process has entered the handler (`alarm_lock` activated), the remaining tick should flow normally but if it hits 0 and handler hasn't returned yet, we should reset the remaining tick and do nothing.
+
+```C
+// kernel/trap.c: usertrap()
+
+/* Existing code ... */
+
+  else if ((which_dev = devintr ()) != 0)
+    {
+      if (which_dev == 2 && p->alarm_tick_remaining != -1)
+        {
+          // alarm
+          if (p->alarm_tick_remaining > 0)
+            {
+              p->alarm_tick_remaining--; // pass
+            }
+          else if (p->alarm_tick_remaining == 0 && p->alarm_lock == 0)
+            {
+              // preserve entire trapframe
+              p->saved_trapframe = *(p->trapframe);
+
+              // activate lock
+              p->alarm_lock = 1;
+
+              // call handler
+              p->trapframe->epc = p->alarm_handler;
+              p->alarm_tick_remaining = p->alarm_tick;
+            }
+          else
+            {
+              p->alarm_tick_remaining = p->alarm_tick; // reset remaining ticks
+            }
+        }
+      else
+        {
+          // ok
+        }
+    }
+
+/* Existing code ... */
+```
+
+#### Implement `sys_sigreturn()`
+
+`sys_sigreturn()` should restore the saved trapframe and reset the remaining tick.
+
+The `alarm_lock` is deactivated just before the return to minimize the window.
+
+```C
+uint64
+sys_sigreturn (void)
+{
+  struct proc *p = myproc ();
+  *(p->trapframe) = p->saved_trapframe;
+  p->alarm_tick_remaining = p->alarm_tick;
+  prepare_return ();
+
+  p->alarm_lock = 0;
+  return p->trapframe->a0;
+}
+```
+
+Note that the return value is set to `a0` because when the return value of the `sys_sigreturn()` itself is stored in `a0`.
