@@ -29,8 +29,10 @@ The document will try to explore and explain the original `xv6-OS` code in great
   - [System Calls Arguments](#system-calls-arguments)
 
 - [Reference](#reference)
+  - [RISC-V Base Instruction Format](#risc-v-base-instruction-format)
   - [RISC-V Assembly](#risc-v-assembly)
   - [RISC-V Registers](#risc-v-registers)
+  - [RISC-V Stack Frame](#risc-v-stack-frame)
   - [Array of Function Pointers](#array-of-function-pointers)
 
 # Chapter 1: Operating System Interfaces
@@ -3312,13 +3314,8 @@ Since `pagetable` is not the current page table, `copyinstr` uses `walkaddr` (wh
 
 In xv6, the kernel’s page table is set up so that every physical address in RAM is mapped at the same virtual address in the kernel’s address space. For example, physical address `0x80000000` is mapped to virtual address `0x80000000` in the kernel.
 
-This means that once copyinstr has the physical address (`pa0`), it can safely copy bytes from `(char *)(pa0 + offset)` to the kernel buffer `dst`. The kernel does not need to switch page tables or do anything special; it can just dereference the pointer and copy the data.
-
-## Traps and Trampoline
-
-> **TRAPS AND TRAMPOLINE**
->
-> ![egg rice](https://https://github.com/user-attachments/assets/48cb1764-23f4-470e-a8e4-2a5b60c62d8e)
+This means that once copyinstr has the physical address (`pa0`), it can safely copy bytes from `(char *)(pa0 + offset)` to the kernel buffer `dst`. The kernel does not need to switch page tables or do anything special; it can just dereference the pointer and copy the data./ return values
+x12-17 | a2-7 | caller | function arguments
 
 # Reference
 
@@ -3438,6 +3435,26 @@ Caller-saved: a0-a7, t0-t6, ra
 Callee-saved: s0-s11, sp
 ```
 
+Summary (text form):
+
+```
+reg    | name  | saver  | description
+-------+-------+--------+------------
+x0     | zero  |        | hardwired zero
+x1     | ra    | caller | return address
+x2     | sp    | callee | stack pointer
+x3     | gp    |        | global pointer
+x4     | tp    |        | thread pointer
+x5-7   | t0-2  | caller | temporary registers
+x8     | s0/fp | callee | saved register / frame pointer
+x9     | s1    | callee | saved register
+x10-11 | a0-1  | caller | function arguments / return values
+x12-17 | a2-7  | caller | function arguments
+x18-27 | s2-11 | callee | saved registers
+x28-31 | t3-6  | caller | temporary registers
+pc     |       |        | program counter
+```
+
 ## RISC-V Stack Frame
 
 > **RISC-V STACK FRAME**
@@ -3447,6 +3464,45 @@ Callee-saved: s0-s11, sp
 A typical RISC-V stack frame grows downward (toward lower addresses):
 
 ![WIKIReferenceStackFrame](https://github.com/user-attachments/assets/52262f89-e802-45f8-8f9d-bf71a36d6eb1)
+
+In text form:
+
+```
+Stack
+                   .
+                   .
+      +->          .
+      |   +-----------------+   |
+      |   | return address  |   |
+      |   |   previous fp ------+
+      |   | saved registers |
+      |   | local variables |
+      |   |       ...       | <-+
+      |   +-----------------+   |
+      |   | return address  |   |
+      +------ previous fp   |   |
+          | saved registers |   |
+          | local variables |   |
+      +-> |       ...       |   |
+      |   +-----------------+   |
+      |   | return address  |   |
+      |   |   previous fp ------+
+      |   | saved registers |
+      |   | local variables |
+      |   |       ...       | <-+
+      |   +-----------------+   |
+      |   | return address  |   |
+      +------ previous fp   |   |
+          | saved registers |   |
+          | local variables |   |
+  $fp --> |       ...       |   |
+          +-----------------+   |
+          | return address  |   |
+          |   previous fp ------+
+          | saved registers |
+  $sp --> | local variables |
+          +-----------------+
+```
 
 For example, consider the following function:
 
