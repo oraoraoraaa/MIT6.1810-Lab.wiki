@@ -2154,6 +2154,10 @@ kalloc(void)
 
 ## Fundamental Concept
 
+> **FUNDAMENTAL CONCEPT**
+>
+> ![Apple TV projector](https://github.com/user-attachments/assets/fccf636a-34c4-419d-a49e-76d94d538551)
+
 A trap happens when CPU sets aside ordinary execution of instruction and force a transfer to the kernel code in charge of the event. There are three kinds of the event that will trigger a trap:
 
 - `ecall` is called
@@ -2182,6 +2186,10 @@ A trap is different from an interrupt. Interrupts occur independently of the cur
 
 ## Registers for Traps
 
+> **REGISTERS FOR TRAPS**
+>
+> ![Hankyu River](https://github.com/user-attachments/assets/e6a214eb-94f4-41b3-bf7c-d2e18fa0a16d)
+
 Kernel can write the hardware control registers to tell CPU how to deal with traps. Each RISC-V CPU has its set of registers. Kernel can also read them to find out about the trap has occured.
 
 The following registers are the most important ones in trap handling, and only can be accessed in supervisor mode (i.e. by the kernel).
@@ -2209,6 +2217,10 @@ The following registers are the most important ones in trap handling, and only c
 > Go to [Reference: RISC-V Registers](#risc-v-registers) for more information.
 
 ## Trap Handling Procedure
+
+> **TRAP HANDLING PROCEDURE**
+>
+> ![Morning](https://github.com/user-attachments/assets/741ccc67-25c8-4bb7-bd81-31e9fbbc10a9)
 
 ### Hardware
 
@@ -3312,6 +3324,10 @@ This means that once copyinstr has the physical address (`pa0`), it can safely c
 
 ## RISC-V Base Instruction Format
 
+> **RISC-V BASE INSTRUCTION FORMAT**
+>
+> ![TenoriMiku](https://github.com/user-attachments/assets/ec05fd0e-819c-4f5e-a4d2-d7a4eb70232a)
+
 In the base RV32I ISA, there are four core instruction formats (R/I/S/U):
 
 ![WIKIReferenceEncoding](https://github.com/user-attachments/assets/f7f13c51-35f6-4b31-8710-b58060792023)
@@ -3399,6 +3415,10 @@ Therefore, `a0` now holds the value of `0x1000`.
 
 ## RISC-V Registers
 
+> **RISC-V REGISTERS**
+>
+> ![Otakunoshinshitsu](https://github.com/user-attachments/assets/e352e092-9c12-4d81-96e4-93e707b3a9e5)
+
 ![WIKIReferenceRegisters](https://github.com/user-attachments/assets/e9b48fea-df79-4cee-81d7-b3082f343924)
 
 - a0-a7 (x10-x17): Function arguments & return values
@@ -3419,6 +3439,10 @@ Callee-saved: s0-s11, sp
 ```
 
 ## RISC-V Stack Frame
+
+> **RISC-V STACK FRAME**
+>
+> ![Seihusou](https://github.com/user-attachments/assets/685a6cf8-7686-4a77-af72-7b715727dd83)
 
 A typical RISC-V stack frame grows downward (toward lower addresses):
 
