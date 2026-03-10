@@ -2851,7 +2851,9 @@ Note that the return value is set to `a0` because when the return value of the `
 
 # Lab: Copy on Write Fork
 
-> **LAB: COPY ON WRITE FORK**
+## Implement Copy-on-Write Fork
+
+> **IMPLEMENT COPY-ON-WRITE FORK**
 > ![Katsuragawa](https://github.com/user-attachments/assets/fc42be44-b01d-4bf2-a349-4a93d7f4b3be)
 >
 > **ORIGINAL INSTRUCTIONS**
