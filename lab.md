@@ -28,6 +28,10 @@ The document links directly to the actual code of xv6. Make sure you are in the 
 
   -- [Backtrace](#backtrace)
 
+- [Lab: Copy on Write Fork](#lab-copy-on-write-fork)
+
+  -- [Implement Copy-on-Write Fork](#implement-copy-on-write-fork)
+
 # Lab: System Call
 
 ## Sandbox a Command
@@ -274,7 +278,6 @@ And after the trap handler calling `syscall()`, it will run its own `prepare_ret
 > Some hints:
 >
 > - Modify sys_interpose() to remember the allowed pathname. argstr will be handy to retrieve the pathname. You can declare a buffer of size MAXPATH in the proc struct.
->
 > - If open or exec are masked, check if the pathname matches the allowed pathname. If so, allow the execution of those system calls.
 
 Since this lab is simple and the instruction is clear, we would only emphasis a small detail when implementing it.
@@ -1361,20 +1364,20 @@ vmprint_helper(pagetable_t pagetable, int depth, uint64 va_base) {
    ```
 
    Example at depth 0 (Level 2), index 5:
-
    - shift = 12 + 9\*2 = 30
    - va = 0 | (5 << 30) = 0x0000000140000000
 
    The base address accumulates as we descend:
-
    - Level 2: Sets bits 30-38
    - Level 1: Sets bits 21-29 (keeps Level 2 bits)
    - Level 0: Sets bits 12-20 (keeps Level 2 & 1 bits)
 
 3. **Leaf vs Non-Leaf Detection:**
+
    ```c
    if ((pte & (PTE_R | PTE_W | PTE_X)) == 0)
    ```
+
    - If no permission bits set → non-leaf (points to page table)
    - If any permission bit set → leaf (points to physical page)
 
@@ -2080,7 +2083,6 @@ The following graph shows the detailed progress of superpage demotion:
 > Some hints:
 >
 > - Add the prototype for your `backtrace()` to `kernel/defs.h` so that you can invoke backtrace in `sys_pause`.
->
 > - The GCC compiler stores the frame pointer of the currently executing function in the register `s0`. In the section marked by `#ifndef __ASSEMBLER__ ... #endif`, add the following function to `kernel/riscv.h`:
 >
 > ```C
@@ -2096,7 +2098,6 @@ The following graph shows the detailed progress of superpage demotion:
 > and call this function in `backtrace` to read the current frame pointer. `r_fp()` uses [in-line assembly](https://gcc.gnu.org/onlinedocs/gcc/Using-Assembly-Language-with-C.html) to read `s0`.
 >
 > - These [notes](https://github.com/oraoraoraaa/MIT6.1810-Lab/wiki/xv6-Book#risc-v-stack-frame) have a picture of the layout of stack frames. Note that the return address lives at a fixed offset (-8) from the frame pointer of a stackframe, and that the saved frame pointer lives at fixed offset (-16) from the frame pointer.
->
 > - Your `backtrace()` will need a way to recognize that it has seen the last stack frame, and should stop. A useful fact is that the memory allocated for each kernel stack consists of a single page-aligned page, so that all the stack frames for a given stack are on the same page. You can use `PGROUNDDOWN(fp)` (see` kernel/riscv.h`) to identify the page that a frame pointer refers to.
 >
 > Once your backtrace is working, call it from `panic` in `kernel/printf.c` so that you see the kernel's backtrace when it panics.
@@ -2285,7 +2286,6 @@ The output return addresses correctly point to the place where a system call sho
 > Get started by modifying the kernel to jump to the alarm handler in user space, which will cause `test0` to print "alarm!". Don't worry yet what happens after the "alarm!" output; it's OK for now if your program crashes after printing "alarm!". Here are some hints:
 >
 > - You'll need to modify the `Makefile` to cause `alarmtest.c` to be compiled as an xv6 user program.
->
 > - The right declarations to put in `user/user.h` are:
 >
 > ```C
@@ -2294,15 +2294,10 @@ The output return addresses correctly point to the place where a system call sho
 > ```
 >
 > - Update `user/usys.pl` (which generates `user/usys.S`), `kernel/syscall.h`, and `kernel/syscall.c` to allow `alarmtest` to invoke the `sigalarm` and `sigreturn` system calls.
->
 > - For now, your `sys_sigreturn` should just return zero.
->
 > - Your `sys_sigalarm()` should store the alarm interval and the pointer to the handler function in new fields in the proc structure (in `kernel/proc.h`).
->
 > - You'll need to keep track of how many ticks have passed since the last call (or are left until the next call) to a process's alarm handler; you'll need a new field in `struct proc` for this too. You can initialize `proc` fields in `allocproc()` in `proc.c`.
->
 > - Every tick, the hardware clock forces an interrupt, which is handled in `usertrap()` in `kernel/trap.c`.
->
 > - You only want to manipulate a process's alarm ticks if there's a timer interrupt; you want something like
 >
 > ```C
@@ -2310,9 +2305,7 @@ The output return addresses correctly point to the place where a system call sho
 > ```
 >
 > - Only invoke the alarm function if the process has a timer outstanding. Note that the address of the user's alarm function might be 0 (e.g., in `user/alarmtest.asm`, periodic is at address 0).
->
 > - You'll need to modify `usertrap()` so that when a process's alarm interval expires, the user process executes the handler function. When a trap on the RISC-V returns to user space, what determines the instruction address at which user-space code resumes execution?
->
 > - It will be easier to look at traps with `gdb` if you tell `qemu` to use only one CPU, which you can do by running
 >
 > ```sh
@@ -2855,3 +2848,475 @@ sys_sigreturn (void)
 ```
 
 Note that the return value is set to `a0` because when the return value of the `sys_sigreturn()` itself is stored in `a0`.
+
+# Lab: Copy on Write Fork
+
+> **LAB: COPY ON WRITE FORK**
+> ![Katsuragawa](https://github.com/user-attachments/assets/fc42be44-b01d-4bf2-a349-4a93d7f4b3be)
+>
+> **ORIGINAL INSTRUCTIONS**
+>
+> The `fork()` system call in xv6 copies all of the parent process's user-space memory into the child. If the parent is large, copying can take a long time. Worse, the work is often largely wasted: `fork()` is commonly followed by `exec()` in the child, which discards the copied memory, usually without using most of it.
+>
+> Your goal in implementing copy-on-write (COW) `fork()` is to defer allocating and copying physical memory pages until the copies are actually needed, if ever.
+>
+> COW `fork()` creates just a pagetable for the child, with PTEs for user memory pointing to the parent's physical pages. COW `fork()` marks all the user PTEs in both parent and child as read-only. When either process tries to write one of these COW pages, the CPU will force a page fault. The kernel page-fault handler detects this case, allocates a page of physical memory for the faulting process, copies the original page into the new page, and modifies the relevant PTE in the faulting process to refer to the new page, this time with the PTE marked writeable. When the page fault handler returns, the user process will be able to write its copy of the page.
+>
+> COW `fork()` makes freeing of the physical pages that implement user memory a little trickier. A given physical page may be referred to by multiple processes' page tables, and should be freed only when the last reference disappears.
+>
+> **Plan of attack:**
+>
+> 1. Modify `uvmcopy()` to map the parent's physical pages into the child, instead of allocating new pages. Clear `PTE_W` in the PTEs of both child and parent for pages that have `PTE_W` set.
+> 2. Modify `vmfault()` to recognize page faults. When a write page-fault occurs on a COW page that was originally writeable, allocate a new page with `kalloc()`, copy the old page to the new page, and install the new page in the PTE with `PTE_W` set.
+> 3. Ensure that each physical page is freed when the last PTE reference to it goes away -- but not before. Keep, for each physical page, a "reference count" of the number of user page tables that refer to that page.
+> 4. Modify `copyout()` to use the same scheme as page faults when it encounters a COW page.
+>
+> **Some hints:**
+>
+> - It may be useful to have a way to record, for each PTE, whether it is a COW mapping. You can use the RSW (reserved for software) bits in the RISC-V PTE for this.
+> - `usertests -q` explores scenarios that `cowtest` does not test, so don't forget to check that all tests pass for both.
+> - If a COW page fault occurs and there's no free memory, the process should be killed.
+
+### Overview
+
+We have to implement:
+
+1. During `fork()`, the child shares the parent's physical pages instead of copying them. Both parent and child PTEs are marked **read-only** and tagged with a new **COW flag**.
+2. When either process writes to a COW page, a **page fault** is triggered. The kernel allocates a new page, copies the content, and remaps the faulting process's PTE to the new page with write permission restored.
+3. A **reference count** per physical page tracks how many page tables point to it. A page is only freed when its reference count drops to zero.
+
+> **Memory Layout Before and After COW Fork**
+>
+> ```
+> BEFORE fork (parent only):
+>
+>   Parent PT                Physical Memory
+>   ┌──────────┐            ┌──────────┐
+>   │ VA 0x0000├──[RW]─────►│ Page A   │ REFCOUNT = 1
+>   │ VA 0x1000├──[RW]─────►│ Page B   │ REFCOUNT = 1
+>   │ VA 0x2000├──[RW]─────►│ Page C   │ REFCOUNT = 1
+>   └──────────┘            └──────────┘
+>
+> AFTER COW fork (parent + child share pages):
+>
+>   Parent PT                Physical Memory        Child PT
+>   ┌──────────┐            ┌──────────┐           ┌──────────┐
+>   │ VA 0x0000├──[R,COW]──►│ Page A   │◄──[R,COW]─┤ VA0x0000 │
+>   │ VA 0x1000├──[R,COW]──►│ Page B   │◄──[R,COW]─┤ VA 0x1000│
+>   │ VA 0x2000├──[R,COW]──►│ Page C   │◄──[R,COW]─┤ VA 0x2000│
+>   └──────────┘            └──────────┘           └──────────┘
+>                            REFCOUNT = 2 for each
+>
+> AFTER child writes to VA 0x1000 (COW fault):
+>
+>   Parent PT                Physical Memory        Child PT
+>   ┌──────────┐            ┌──────────┐           ┌──────────┐
+>   │ VA 0x0000├──[R,COW]──►│ Page A   │◄──[R,COW]─┤ VA 0x0000│
+>   │ VA 0x1000├──[R,COW]──►│ Page B   │ REFCOUNT=1┤          │
+>   │ VA 0x2000├──[R,COW]──►│ Page C   │◄──[R,COW]─┤ VA 0x2000│
+>   └──────────┘            │ Page B'  │◄──[RW]────┤ VA 0x1000│
+>                           └──────────┘           └──────────┘
+> ```
+
+### Implementation Steps
+
+#### Step 1: Define the COW PTE Flag
+
+To distinguish COW pages from ordinary read-only pages, we use one bit in the RISC-V RSW (Reserved for Software) PTE bits.
+
+```c
+// kernel/riscv.h
+
+#define PTE_COW (1L << 8) // COW pte flag
+```
+
+Also declare the spinlock that will protect our reference count array (defined later in `kalloc.c`):
+
+```c
+// kernell/riscv.h
+
+extern struct spinlock reflock;
+```
+
+#### Step 2: Define the Reference Count Array and Index Macro
+
+Each physical page needs a reference count. We define a global array indexed by physical page number, and a macro to convert a physical address to an index.
+
+```c
+// kernel/memlayout.h
+
+// array for counting how many references are there to each physical page
+extern uint REFCOUNT[];
+#define PA2INDEX(pa) ((PGROUNDDOWN (pa) - KERNBASE) / PGSIZE)
+```
+
+The formula `(PGROUNDDOWN(pa) - KERNBASE) / PGSIZE` normalizes any physical address within the allocatable range `[KERNBASE, PHYSTOP)` to a zero-based index. `PGROUNDDOWN` ensures we always refer to the start of the page even if `pa` has an offset.
+
+All accesses to the `REFCOUNT` array must be protected by `reflock`. Without the lock, concurrent `fork()`/`exit()`/`kfree()` calls from different CPUs can race on the same entry, leading to use-after-free or double-free. The lock is initialized in `kinit()` before any allocation happens.
+
+#### Step 3: Implement Reference Count System in `kalloc.c`
+
+Define the array and the lock:
+
+```c
+// kernel/kalloc.c
+
+uint REFCOUNT[(PHYSTOP - KERNBASE) / PGSIZE] = { 0 };
+struct spinlock reflock;
+```
+
+The array has one entry per physical page from `KERNBASE` to `PHYSTOP`. On xv6's 128 MB of RAM, this is `128 * 1024 * 1024 / 4096 = 32768` entries.
+
+Initialize the lock in `kinit()`:
+
+```c
+// kernel/kalloc.c
+
+void
+kinit ()
+{
+  initlock (&kmem.lock, "kmem");
+  initlock (&reflock, "refcount"); // <-- ADD THIS
+  freerange (end, (void *)PHYSTOP);
+}
+```
+
+In `freerange()`, each page is about to be `kfree()`'d. Since `kfree()` will decrement `REFCOUNT`, we set it to 1 first so the decrement lands at 0:
+
+```c
+// kernel/kalloc.c
+
+void
+freerange (void *pa_start, void *pa_end)
+{
+  char *p;
+  p = (char *)PGROUNDUP ((uint64)pa_start);
+  for (; p + PGSIZE <= (char *)pa_end; p += PGSIZE)
+    {
+      REFCOUNT[PA2INDEX ((uint64)p)]
+          = 1; // set to 1 so kfree decrement lands at 0
+      kfree (p);
+    }
+}
+```
+
+Modify `kfree()` to decrement the reference count and only free the page when it reaches zero:
+
+```c
+// kernel/kalloc.c
+
+void
+kfree (void *pa)
+{
+  struct run *r;
+
+  if (((uint64)pa % PGSIZE) != 0 || (char *)pa < end || (uint64)pa >= PHYSTOP)
+    panic ("kfree");
+
+  // Decrement reference count; only free when it reaches zero.
+  acquire (&reflock);
+  if (--REFCOUNT[PA2INDEX ((uint64)pa)] > 0)
+    {
+      release (&reflock);
+      return;
+    }
+  release (&reflock);
+
+  // Fill with junk to catch dangling refs.
+  memset (pa, 1, PGSIZE);
+
+  r = (struct run *)pa;
+
+  acquire (&kmem.lock);
+  r->next = kmem.freelist;
+  kmem.freelist = r;
+  release (&kmem.lock);
+}
+```
+
+`kfree()` no longer unconditionally frees. If the page is still referenced by another process, the decrement leaves `REFCOUNT > 0` and we return early.
+
+Modify `kalloc()` to set the initial reference count to 1 when a page is allocated:
+
+```c
+// kernel/kalloc.c
+
+void *
+kalloc (void)
+{
+  struct run *r;
+
+  acquire (&kmem.lock);
+  r = kmem.freelist;
+  if (r)
+    kmem.freelist = r->next;
+  release (&kmem.lock);
+
+  if (r)
+    {
+      memset ((char *)r, 5, PGSIZE); // fill with junk
+      acquire (&reflock);
+      REFCOUNT[PA2INDEX ((uint64)r)] = 1; // reference count set to 1
+      release (&reflock);
+    }
+  return (void *)r;
+}
+```
+
+#### Step 4: Share Pages Instead of Copying in `uvmcopy()`
+
+Instead of allocating new physical pages for the child, we map the child's PTEs to the **same physical pages** as the parent, mark both as read-only with the COW flag, and increment the reference count.
+
+```c
+//kernel/vm.c
+
+int
+uvmcopy (pagetable_t old, pagetable_t new, uint64 sz)
+{
+  pte_t *pte;
+  uint64 pa, i;
+  uint flags;
+
+  for (i = 0; i < sz; i += PGSIZE)
+    {
+      if ((pte = walk (old, i, 0)) == 0)
+        continue; // page table entry hasn't been allocated
+      if ((*pte & PTE_V) == 0)
+        continue; // physical page hasn't been allocated
+
+      pa = PTE2PA (*pte);
+
+      // only COW-mark pages that are originally writable
+      if (*pte & PTE_W)
+        *pte = (*pte | PTE_COW) & ~PTE_W;
+
+      sfence_vma ();
+
+      flags = PTE_FLAGS (*pte);
+      if (mappages (new, i, PGSIZE, pa, flags) != 0)
+        goto err;
+
+      acquire (&reflock);
+      REFCOUNT[PA2INDEX (pa)]++;
+      release (&reflock);
+    }
+  return 0;
+
+err:
+  uvmunmap (new, 0, i / PGSIZE, 0);
+  return -1;
+}
+```
+
+Note that:
+
+1. **Only writable pages get COW-marked.** Read-only pages (e.g. text segment) are already safe to share — no fault will occur because neither process can write them.
+2. **`sfence_vma()`** is called after modifying the parent's PTE to flush stale TLB entries. Without this, the parent CPU might still use a cached writable mapping and bypass the COW mechanism.
+3. **The error handling uses `do_free=0`** when unmapping the child, because the physical pages belong to the parent — we must not free them.
+
+#### Step 5: Handle the COW Page Fault in `vmfault()`
+
+When a process writes to a COW page, the CPU raises a **store page fault** (scause 15). The kernel must allocate a fresh page, copy the old content, and remap.
+
+```c
+// kernel/vm.c
+
+uint64
+vmfault (pagetable_t pagetable, uint64 va, int read)
+{
+  uint64 mem;
+  struct proc *p = myproc ();
+  pte_t *pte;
+
+  if (va >= p->sz)
+    return 0;
+  va = PGROUNDDOWN (va);
+
+  pte = walk (pagetable, va, 0);
+
+  if (pte != 0 && (*pte & PTE_V) && (*pte & PTE_COW) && !(*pte & PTE_W))
+    {
+      if (!(*pte & PTE_U))
+        return 0; // not a user page (e.g. guard page), kill the process
+
+      uint64 pa = PTE2PA (*pte);
+
+      if (read)
+        {
+          // read fault on COW page: re-set the read flag
+          *pte = *pte | PTE_R;
+          sfence_vma ();
+          return pa;
+        }
+
+      // optimization: if the page only has 1 reference, no copy needed
+      acquire (&reflock);
+      if (REFCOUNT[PA2INDEX (pa)] == 1)
+        {
+          release (&reflock);
+          *pte = (*pte & ~PTE_COW) | PTE_W;
+          sfence_vma ();
+          return pa;
+        }
+      else
+        {
+          release (&reflock);
+          uint flag = (PTE_FLAGS (*pte) & ~PTE_COW)
+                      | PTE_W; // clear COW flag and set write flag
+
+          if ((mem = (uint64)kalloc ()) == 0)
+            return 0;
+
+          memmove ((char *)mem, (char *)pa, PGSIZE);
+
+          uvmunmap (pagetable, va, 1, 1);
+          if (mappages (pagetable, va, PGSIZE, mem, flag) != 0)
+            {
+              kfree ((void *)mem);
+              return 0;
+            }
+          return mem;
+        }
+    }
+  else
+    {
+      // lazy allocation page fault (from earlier lab)
+      if (ismapped (pagetable, va))
+        return 0;
+      mem = (uint64)kalloc ();
+      if (mem == 0)
+        return 0;
+      memset ((void *)mem, 0, PGSIZE);
+      if (mappages (p->pagetable, va, PGSIZE, mem, PTE_W | PTE_U | PTE_R) != 0)
+        {
+          kfree ((void *)mem);
+          return 0;
+        }
+      return mem;
+    }
+}
+```
+
+`vmfault()` would perform:
+
+1. **Guard check `!(*pte & PTE_U)`**: The guard page (set by `uvmclear()`) has `PTE_W` but not `PTE_U`. During fork, `uvmcopy` marks it as COW. If a child triggers a fault on it, return 0 to kill the process, matching the intended behavior of a guard page violation.
+
+2. **REFCOUNT == 1 optimization**: If this is the last (or only) reference to the physical page, there's no need to copy. We only need to clear `PTE_COW` and set `PTE_W`. This would happen when the one process has exited but another remains.
+
+3. **General case handling (REFCOUNT > 1)**: Allocate a new page, `memmove` the content, unmap the old mapping (which calls `kfree()` → decrements `REFCOUNT`), and map the new page with write permission.
+
+4. **`sfence_vma()`** is called after every PTE modification to ensure the TLB is flushed.
+
+#### Step 6: Hook Page Faults in `usertrap()`
+
+Page faults would be delivered to `usertrap()` in `kernel/trap.c`.
+
+```c
+//kernel/trap.c
+
+  else if ((r_scause () == 15 || r_scause () == 13)
+           && vmfault (p->pagetable, r_stval (), (r_scause () == 13) ? 1 : 0)
+                  != 0)
+    {
+      // page fault on lazily-allocated page or cow fork page
+    }
+```
+
+`r_stval()` contains the faulting virtual address. The third argument tells `vmfault()` whether this is a read fault (`1`) or a write fault (`0`).
+
+When a COW fault cannot be resolved (e.g. out of memory), `vmfault()` returns 0 (failure), execution would fall through to the `else` branch which prints a diagnostic and kills the process.
+
+#### Step 7: Handle COW Pages when Kernel Writes in `copyout()`
+
+`copyout()` copies data from the kernel into user space. It uses `walkaddr()` to translate the virtual address, then writes directly to the physical page. If that page is COW, we must resolve it first, otherwise the kernel would silently corrupt a shared page.
+
+```c
+// kernel/vm.c
+
+int
+copyout (pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
+{
+  uint64 n, va0, pa0;
+  pte_t *pte;
+
+  while (len > 0)
+    {
+      va0 = PGROUNDDOWN (dstva);
+      if (va0 >= MAXVA)
+        return -1;
+
+      pa0 = walkaddr (pagetable, va0);
+      if (pa0 == 0)
+        {
+          if ((pa0 = vmfault (pagetable, va0, 0)) == 0) // lazy allocation
+            return -1;
+        }
+
+      pte = walk (pagetable, va0, 0);
+
+      if (*pte & PTE_COW) // Trying to write to a COW page
+        {
+          if ((pa0 = vmfault (pagetable, va0, 0)) == 0)
+            return -1;
+        }
+
+      // forbid copyout over read-only user text pages.
+      if ((*pte & PTE_W) == 0)
+        return -1;
+
+      n = PGSIZE - (dstva - va0);
+      if (n > len)
+        n = len;
+      memmove ((void *)(pa0 + (dstva - va0)), src, n);
+
+      len -= n;
+      src += n;
+      dstva = va0 + PGSIZE;
+    }
+  return 0;
+}
+```
+
+`copyout()` would resolve the address and check for lazy allocation. Then it checks whether the PTE is still COW. If so, call `vmfault()` to perform the copy-on-write. After the fault is resolved, `pa0` points to a fresh writable page and the `memmove` proceeds safely.
+
+#### Step 8: Decrement REFCOUNT for COW Pages in `uvmunmap()`
+
+When a page table entry is removed without freeing the underlying physical page (`do_free=0`), we still need to decrement the reference count for COW pages — otherwise the reference count would leak and the page would never be freed.
+
+```c
+// kernel/vm.c
+
+void
+uvmunmap (pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
+{
+  uint64 a;
+  pte_t *pte;
+
+  if ((va % PGSIZE) != 0)
+    panic ("uvmunmap: not aligned");
+
+  for (a = va; a < va + npages * PGSIZE; a += PGSIZE)
+    {
+      if ((pte = walk (pagetable, a, 0)) == 0)
+        continue;
+      if ((*pte & PTE_V) == 0)
+        continue;
+      uint64 pa = PTE2PA (*pte);
+      if (do_free)
+        {
+          kfree ((void *)pa);
+        }
+      else if (*pte & PTE_COW)
+        {
+          acquire (&reflock);
+          REFCOUNT[PA2INDEX (pa)]--;
+          release (&reflock);
+        }
+      *pte = 0;
+    }
+}
+```
+
+Note that `uvmunmap()` only decrements the `REFCOUNT` of pages that have `PTE_COW` set.
+
+If a PTE is without `PTE_COW` (normal page), its `REFCOUNT` should be fixed at 1 and it's set at `kalloc()`. When this non-cow page is passed to `uvmunmap()` with `do_free == 1`, `kfree()` would decrement the reference number and free the page because its reference number is 0 now. If passed with `do_free == 0` would leave the page untouched because its reference number still 1 as expected.
