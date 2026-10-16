@@ -2203,7 +2203,7 @@ The following registers are important for trap handling. They can be accessed in
 - `stvec`: Supervisor Trap Vector, stores the address of the first kernel handler. When there's a trap, RISC-V jumps here to handle the trap.
 - `sepc`: Supervisor Exception Program Counter, stores the value in PC (Program Counter) since PC is written by the value in `stvec`. `sret` (Supervisor Return, return from traps) copies `sepc` to `pc`. The kernel can write `sepc` to control where `sret` goes.
 - `scause`: A number is put here to describe the reason of the trap.
-- `sscratch`: The kernel trap handler uses it to avoid overwritting user registers before saving them. At the beginning of a trap handler, `sscratch` is swapped with a user register to provide an initial working register.
+- `sscratch`: A scratch CSR used by trap-entry software. In this version of xv6, `uservec` writes user `a0` into `sscratch` with `csrw sscratch, a0`, freeing `a0` to address the trapframe. Hardware does not perform this save automatically.
 - `sstatus`: A set of bits showing the status of the kernel. The details are defined in `riscv.h`:
 
 ```C
@@ -2232,29 +2232,87 @@ The interrupt eligibility rules are defined in the [RISC-V supervisor specificat
 
 ### Hardware
 
-When a trap happens (whether from user space or kernel space), the hardware performs the following procedure at first:
+An interrupt becoming pending and the CPU taking it are separate events. A pending interrupt waits until it is eligible. The description here covers traps into supervisor mode in xv6; an interrupt handled in machine mode uses the corresponding machine-mode registers instead.
 
-1. For an interrupt delegated to S-mode, its pending and enable bits in `sip` and `sie` must be set. While executing in S-mode, `sstatus.SIE` must also be set; while executing in U-mode, `sstatus.SIE` does not block an interrupt into S-mode. Synchronous exceptions are not masked by these interrupt-enable bits.
-2. Save the old `SIE` in `SPIE`, then clear `SIE` to disable further S-mode interrupts while executing the handler in S-mode.
-3. Copy `pc` to `sepc`.
-4. Save the current privilege level in `SPP` in `sstatus`.
-5. Save the cause of trap in `scause`.
-6. Copy `stvec` to `pc`.
-7. Start to execute the new `pc`.
+#### When Can an Interrupt Be Taken?
 
-Note that the hardware does the minimum job, it does NOT:
+For a supervisor interrupt, the corresponding pending bit in `sip` and enable bit in `sie` must both be set. While the CPU runs in S-mode, `sstatus.SIE` must also be `1`. While it runs in U-mode, `sstatus.SIE` does not block entry into S-mode. xv6's `start()` configures interrupt delegation through `mideleg`.
 
-- Switch to the kernel page table
-- Switch to the kernel stack
-- Save any other registers other than `pc`
+Do not confuse the single `SIE` bit in `sstatus` with the `sie` register, which enables individual interrupt types. For example, `sie.SEIE` enables supervisor external interrupts; the PLIC handles the individual external device sources.
 
-This enables the flexibility to software. For example, a software can choose to omit the step of switching page table if it's not necessary to improve performance.
+#### What Does Hardware Save and Change?
+
+Once a trap into S-mode is taken, these are the relevant hardware effects. This is a conceptual list of state changes, not instructions executed by xv6 or a required internal CPU ordering:
+
+```text
+sstatus.SPIE ← old sstatus.SIE
+sstatus.SIE  ← 0
+sepc         ← interrupted instruction address
+sstatus.SPP  ← previous privilege mode (0 = U-mode, 1 = S-mode)
+scause       ← trap cause
+stval        ← trap-specific information
+current mode ← S-mode
+pc           ← stvec.BASE                  (Direct mode, used by xv6)
+```
+
+`SPIE` preserves the previous interrupt-enable state before `SIE` is cleared. `SPP` preserves the previous mode. `sepc` is the saved execution address; `scause` tells the handler why it was entered. `stval` supplies additional information for some exceptions, such as a faulting address.
+
+For a normal interrupt, execution resumes at the saved address. Hardware does not automatically add `4` to `sepc`. For an `ecall`, xv6's `usertrap()` advances the saved address by `4` in software to skip the environment-call instruction.
+
+The same trap-entry state changes also apply to synchronous exceptions into S-mode. Exceptions are not masked by interrupt-enable bits.
+
+These rules come from the RISC-V specification's [supervisor status, trap vector, and interrupt registers](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html) and [machine-level trap delegation](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html).
+
+#### Where Does `stvec` Point in xv6?
+
+`stvec` contains a base address and a mode field. xv6 uses Direct mode: all S-mode traps go to the configured base. In the optional Vectored mode, interrupts instead enter at `BASE + 4 × cause`; synchronous exceptions still enter at `BASE`.
+
+In xv6, the base is an assembly entry point. It does not point directly to the C function `usertrap()`:
+
+```mermaid
+flowchart TD
+    A["Eligible interrupt is taken"] --> B["Hardware saves trap state and enters S-mode"]
+    B --> C["Hardware jumps to stvec.BASE"]
+    C --> D["Trap from user mode: uservec in trampoline.S"]
+    C --> E["Trap from kernel mode: kernelvec in kernelvec.S"]
+    D --> F["Assembly saves user registers, selects kernel stack and page table"]
+    F --> G["Assembly calls usertrap in trap.c"]
+    E --> H["Assembly saves registers on the current kernel stack"]
+    H --> I["Assembly calls kerneltrap in trap.c"]
+```
+
+The two branches show the entries that xv6 has configured for normal user and kernel execution. Hardware follows the current `stvec` value; it does not choose between these function names by itself.
+
+Before returning to user mode, `prepare_return()` installs the trampoline address of `uservec`:
+
+```C
+// kernel/trap.c: prepare_return()
+uint64 trampoline_uservec = TRAMPOLINE + (uservec - trampoline);
+w_stvec(trampoline_uservec);
+```
+
+Once `uservec` has entered the kernel and called `usertrap()`, `usertrap()` changes the destination for subsequent traps:
+
+```C
+// kernel/trap.c: usertrap()
+w_stvec((uint64)kernelvec);
+```
+
+`trapinithart()` also installs `kernelvec` during boot. These addresses are aligned so the mode bits are zero, selecting Direct mode.
+
+#### What Must Software Still Do?
+
+Hardware updates the trap CSRs and execution mode, but it does not save the general-purpose registers (`ra`, `sp`, `a0`, and so on), select a kernel stack, or change `satp` to the kernel page table. xv6's assembly entry code handles the required work. Hardware also does not claim or complete a PLIC interrupt; `devintr()` does that later in software.
+
+On return, software restores the general-purpose registers and prepares `sepc`, `SPP`, and `SPIE`. The `sret` instruction resumes at `sepc`, selects the mode recorded in `SPP`, restores `SIE` from `SPIE`, then sets `SPIE` to `1` and clears `SPP` to `0`. xv6 deliberately prepares these fields for its intended return, rather than assuming every saved value can be used unchanged.
+
+For the device-handler path after trap entry, see [Chapter 6: Printing the Shell Prompt](#printing-the-shell-prompt).
 
 ### Trap from User Space
 
 ![WIKIC4UserSpaceTrap](https://github.com/user-attachments/assets/07addaae-7b20-4afd-81b2-1e825f0fbc07)
 
-When a trap happens from user space, after hardware finishing its job before step 7 mentioned above, the program would jump to a trampoline code in `trampoline.S` (by step 7 of the hardware procedure):
+For a trap from user mode, hardware enters S-mode and jumps to the trampoline address installed in `stvec`. The `uservec` assembly code in `trampoline.S` then begins the software part of trap handling:
 
 ```asm
         #
@@ -2486,11 +2544,9 @@ usertrap(void)
   w_stvec((uint64)kernelvec);  //DOC: kernelvec
 ```
 
-> Note that there's still a window before this step that an interrupt could happen and be sent to the `usertrap()`. However, recall in step 1 and 2 of the hardware procedure we have disabled interrupt before everything of a trap.
->
-> And `usertrap()` doesn't enable interrupt before routing it to `kerneltrap()`. This ensure that every interrupt will be sent to the appropriate place.
+> Between entering `uservec` and installing `kernelvec`, `stvec` still points to `uservec`. Hardware has cleared `sstatus.SIE`, so another S-mode interrupt cannot interrupt this S-mode entry path. xv6 installs `kernelvec` and saves critical trap state before enabling interrupts. Synchronous exceptions remain possible, so the early entry code must also avoid faults.
 
-3. Save user PC in `sepc` to `trapframe->epc`, because if there's another trap happening during kernel code, `sepc` will be overwritten again by the hardware. Note that in step 2 of hardware procedure, we stored current PC to `sepc` register
+3. Save user PC in `sepc` to `trapframe->epc`, because if there's another trap happening during kernel code, `sepc` will be overwritten again by the hardware. Hardware saved this execution address in `sepc` on trap entry.
 
 ```C
   struct proc *p = myproc();
