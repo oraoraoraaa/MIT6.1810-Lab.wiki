@@ -28,6 +28,10 @@ The document will try to explore and explain the original `xv6-OS` code in great
   - [Trap Handling Procedure](#trap-handling-procedure)
   - [System Calls Arguments](#system-calls-arguments)
 
+- [Chapter 6: Interrupts and device drivers](#chapter-6-interrupts-and-device-drivers)
+
+  - [Printing the Shell Prompt](#printing-the-shell-prompt)
+
 - [Reference](#reference)
   - [RISC-V Base Instruction Format](#risc-v-base-instruction-format)
   - [RISC-V Assembly](#risc-v-assembly)
@@ -404,7 +408,7 @@ The `satp` (Supervisor Address Translation and Protection) register controls vir
 
 By default, all traps (interrupts and exceptions) are handled in M-mode. This is inefficient for an OS. The kernel in S-mode should handle them.
 
-`medeleg` (Machine Exception Delegation) and `mideleg` (Machine Interrupt Delegation) are registers that control this. Writing `0xffff` (all bits set to 1) to them tells the hardware: "Don't bother me in M-mode. If any interrupt or exception occurs, forward it directly to the handler in S-mode."
+`medeleg` (Machine Exception Delegation) and `mideleg` (Machine Interrupt Delegation) are registers that control this. Writing `0xffff` requests delegation for the low 16 cause bits that the hardware allows to be delegated. This is not all possible causes: unsupported or non-delegatable bits remain zero, and traps originating in M-mode are not delegated down to S-mode.
 
 > What's Interrupt and Exception? Why is it Inefficient to be Handled in M-Mode?
 >
@@ -562,14 +566,14 @@ Then, it performs a sequence of critical initializations:
 - `kinit()`: Initializes the physical page allocator. This system manages the computer's physical RAM, keeping track of which pages are free and which are in use.
 - `kvminit()`: Creates the kernel's page table. This sets up the virtual memory layout for the kernel, mapping virtual addresses to physical addresses. However, it does not turn on paging yet.
 - `kvminithart()`: This is a per-hart (per-CPU) function that enables paging. It loads the address of the newly created kernel page table into the `satp` register. From this point on, the boot CPU is using virtual memory.
-- `procinit()`: Initializes the process table. It allocates memory for an array of `struct proc`, which will hold the state of every process in the system.
+- `procinit()`: Initializes locks, states, and kernel-stack virtual addresses in the statically allocated `struct proc proc[NPROC]` array. The array itself is not allocated by this function.
 - `trapinit()` and `trapinithart()`: These set up the trap handling mechanism. Traps include system calls, illegal instructions, and device interrupts. `trapinit` does global setup, and `trapinithart` installs the kernel's trap handler for this specific CPU by writing its address to the `stvec` register.
 
 - `plicinit()` and `plicinithart()`: These initialize the Platform-Level Interrupt Controller (PLIC). The PLIC is responsible for routing interrupts from external devices (like the disk) to the CPU cores. `plicinit` sets up the PLIC itself, and `plicinithart` enables this specific CPU to receive those interrupts.
 - `binit()`, `iinit()`, `fileinit()`: These initialize the file system layers: the buffer cache (for disk blocks), the inode table, and the open file table.
 - `virtio_disk_init()`: Initializes the driver for the emulated hard disk, making it ready for read/write operations.
 - `userinit()`: Creates the very first user-space process. This function sets up a process that will run a small program (usually `/init` or `/sh`), which is responsible for starting the user-level shell and other programs. This is the moment the kernel transitions from being a standalone program to a host for user processes.
-- `__sync_synchronize(); started = 1;`: Finally, after all global systems are ready, the boot CPU sets the started flag to 1. The `__sync_synchronize()` is a memory barrier that ensures this write is visible to all other CPUs immediately.
+- `__sync_synchronize(); started = 1;`: Finally, after all global systems are ready, the boot CPU sets the started flag to 1. The `__sync_synchronize()` is a memory barrier that orders prior initialization writes before publishing `started = 1`; the waiting CPUs also use a barrier after observing the flag. It does not promise immediate visibility.
 
 All other CPU cores (ID > 0) also start in `main()`, but they enter the else block. Their job is much simpler.
 
@@ -2180,7 +2184,7 @@ Although the commonality of three kinds of traps suggests that the kernel could 
 1. Traps from user space
 2. Traps from kernel space
 
-A trap is different from an interrupt. Interrupts occur independently of the currently executing code, and caused by hardware devices (timer, disk, network card, etc.). The time of interrupts happen is unpredictable, they can happen at any instruction. Examples:
+An interrupt is one kind of trap. Unlike synchronous exceptions (including the environment-call exception raised by `ecall`), interrupts arise independently of the currently executing instruction. They are delivered at instruction boundaries when eligible. Examples:
 
 - Timer interrupt
 - Keyboard input
@@ -2194,7 +2198,7 @@ A trap is different from an interrupt. Interrupts occur independently of the cur
 
 Kernel can write the hardware control registers to tell CPU how to deal with traps. Each RISC-V CPU has its set of registers. Kernel can also read them to find out about the trap has occured.
 
-The following registers are the most important ones in trap handling, and only can be accessed in supervisor mode (i.e. by the kernel).
+The following registers are important for trap handling. They can be accessed in supervisor or machine mode, but not directly from user mode.
 
 - `stvec`: Supervisor Trap Vector, stores the address of the first kernel handler. When there's a trap, RISC-V jumps here to handle the trap.
 - `sepc`: Supervisor Exception Program Counter, stores the value in PC (Program Counter) since PC is written by the value in `stvec`. `sret` (Supervisor Return, return from traps) copies `sepc` to `pc`. The kernel can write `sepc` to control where `sret` goes.
@@ -2218,6 +2222,8 @@ The following registers are the most important ones in trap handling, and only c
 
 > Go to [Reference: RISC-V Registers](#risc-v-registers) for more information.
 
+The interrupt eligibility rules are defined in the [RISC-V supervisor specification](https://docs.riscv.org/reference/isa/priv/supervisor.html).
+
 ## Trap Handling Procedure
 
 > **TRAP HANDLING PROCEDURE**
@@ -2228,8 +2234,8 @@ The following registers are the most important ones in trap handling, and only c
 
 When a trap happens (whether from user space or kernel space), the hardware performs the following procedure at first:
 
-1. If the trap is a device interrupt, AND `SIE` in `sstatus` is cleared, don't do any of the following.
-2. Disable interrupts by clearing `SIE` in `sstatus`.
+1. For an interrupt delegated to S-mode, its pending and enable bits in `sip` and `sie` must be set. While executing in S-mode, `sstatus.SIE` must also be set; while executing in U-mode, `sstatus.SIE` does not block an interrupt into S-mode. Synchronous exceptions are not masked by these interrupt-enable bits.
+2. Save the old `SIE` in `SPIE`, then clear `SIE` to disable further S-mode interrupts while executing the handler in S-mode.
 3. Copy `pc` to `sepc`.
 4. Save the current privilege level in `SPP` in `sstatus`.
 5. Save the cause of trap in `scause`.
@@ -2472,7 +2478,7 @@ usertrap(void)
     panic("usertrap: not from user mode");
 ```
 
-2. Route interrupts and exceptions to `kerneltrap()` by writing register `stvec` with the address of `kerneltrap()`
+2. Route subsequent S-mode traps through `kernelvec` by writing its address to `stvec`. This assembly entry saves registers and calls the C handler `kerneltrap()`.
 
 ```C
   // send interrupts and exceptions to kerneltrap(),
@@ -3314,8 +3320,370 @@ Since `pagetable` is not the current page table, `copyinstr` uses `walkaddr` (wh
 
 In xv6, the kernel’s page table is set up so that every physical address in RAM is mapped at the same virtual address in the kernel’s address space. For example, physical address `0x80000000` is mapped to virtual address `0x80000000` in the kernel.
 
-This means that once copyinstr has the physical address (`pa0`), it can safely copy bytes from `(char *)(pa0 + offset)` to the kernel buffer `dst`. The kernel does not need to switch page tables or do anything special; it can just dereference the pointer and copy the data./ return values
-x12-17 | a2-7 | caller | function arguments
+This means that once copyinstr has the physical address (`pa0`), it can safely copy bytes from `(char *)(pa0 + offset)` to the kernel buffer `dst`. The kernel does not need to switch page tables or do anything special; it can just dereference the pointer and copy the data.
+
+# Chapter 6: Interrupts and device drivers
+
+## Printing the Shell Prompt
+
+The shell prints its prompt with one line in `user/sh.c`:
+
+```C
+write(2, "$ ", 2);
+```
+
+This writes two bytes: the dollar character (`0x24`) and a space (`0x20`). To see how they reach the screen, we will follow the shell from startup, through the system call and console driver, to the UART and QEMU terminal.
+
+The explanation follows this repository's `net` branch. The main source files are [`user/sh.c`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/net/xv6-OS/user/sh.c), [`kernel/trap.c`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/net/xv6-OS/kernel/trap.c), [`kernel/file.c`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/net/xv6-OS/kernel/file.c), [`kernel/console.c`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/net/xv6-OS/kernel/console.c), and [`kernel/uart.c`](https://github.com/oraoraoraaa/MIT6.1810-Lab/blob/net/xv6-OS/kernel/uart.c). In particular, its UART writer uses `tx_busy` and sleeps while waiting for transmit interrupts. Other xv6 versions may use a different buffering scheme. Code snippets below are excerpts; omitted checks and unrelated setup remain in the source.
+
+```mermaid
+flowchart TD
+    A["Kernel creates the first process"] --> B["First process loads /init"]
+    B --> C["init opens the console and starts sh"]
+    C --> D["Shell calls write to print dollar and space"]
+    D --> E["System call enters the kernel"]
+    E --> F["File layer selects the console driver"]
+    F --> G["Console driver copies the two bytes"]
+    G --> H["UART driver sends each byte"]
+    H --> I["QEMU forwards output to the host terminal"]
+```
+
+### ONE: Prepare the Console and Interrupts
+
+During boot, `main()` in `kernel/main.c` calls `consoleinit()`. This initializes the UART and connects the console device to its read and write functions:
+
+```C
+// kernel/console.c: consoleinit()
+uartinit();
+devsw[CONSOLE].read = consoleread;
+devsw[CONSOLE].write = consolewrite;
+```
+
+`devsw` is an array of device-driver entries. `CONSOLE` is the console's major device number, `1`. Each entry contains function pointers:
+
+```C
+// kernel/file.h
+struct devsw {
+  int (*read)(int, uint64, int);
+  int (*write)(int, uint64, int);
+};
+
+// kernel/file.c
+struct devsw devsw[NDEV];
+```
+
+Assigning `consolewrite` stores its address. Later, calling `devsw[CONSOLE].write(...)` calls `consolewrite(...)`.
+
+`uartinit()` configures the emulated serial port and enables receive and transmit interrupts:
+
+```C
+// kernel/uart.c: uartinit()
+WriteReg(IER, IER_TX_ENABLE | IER_RX_ENABLE);
+```
+
+The kernel also prepares interrupt delivery through the PLIC:
+
+```C
+// kernel/plic.c: plicinit()
+*(uint32*)(PLIC + UART0_IRQ*4) = 1;
+
+// kernel/plic.c: plicinithart()
+*(uint32*)PLIC_SENABLE(hart) = (1 << UART0_IRQ) | (1 << VIRTIO0_IRQ);
+*(uint32*)PLIC_SPRIORITY(hart) = 0;
+```
+
+These operations give UART interrupts a nonzero priority, enable them for the hart's supervisor-mode context, and set its notification threshold to zero. `start()` enables supervisor external interrupts in `sie`; the kernel also controls when S-mode interrupts may be taken with `sstatus.SIE`. The UART driver will use these interrupts to resume a writer when the device is ready.
+
+### TWO: Start the First User Program
+
+The kernel's `main()` calls `userinit()` and then enters `scheduler()`. `userinit()` creates the first process and marks it runnable:
+
+```C
+// kernel/proc.c: userinit()
+p = allocproc();
+initproc = p;
+p->cwd = namei("/");
+p->state = RUNNABLE;
+```
+
+`allocproc()` sets the new process's kernel context to begin at `forkret()`:
+
+```C
+p->context.ra = (uint64)forkret;
+p->context.sp = p->kstack + PGSIZE;
+```
+
+When the scheduler first selects this process, it switches to that context. The first invocation of `forkret()` initializes the filesystem and loads `/init`:
+
+```C
+// kernel/proc.c: forkret(), inside the first-time block
+fsinit(ROOTDEV);
+// ...
+p->trapframe->a0 = kexec("/init", (char *[]){ "/init", 0 });
+```
+
+`kexec()` loads the executable and prepares its user page table, stack, and entry address. `forkret()` then uses `prepare_return()` and the trampoline's `userret` code to enter user mode. The executable's `start()` wrapper in `user/ulib.c` calls `main()`, so `/init` begins running.
+
+### THREE: Give the Shell Its Console Descriptors
+
+`/init` first opens the console, creating its device node if necessary:
+
+```C
+// user/init.c
+if(open("console", O_RDWR) < 0){
+  mknod("console", CONSOLE, 0);
+  open("console", O_RDWR);
+}
+dup(0);  // stdout
+dup(0);  // stderr
+```
+
+`open()` creates a kernel open-file object and returns the lowest unused file descriptor. With no descriptors open initially, the successful console open returns `0`. `O_RDWR` allows both reading and writing.
+
+`dup(0)` installs another reference to the same open-file object in the lowest unused slot. The two calls therefore return `1` and `2` on success. They do not open the console again.
+
+```mermaid
+flowchart LR
+    A["Descriptor 0: standard input"] --> F["Shared struct file: console"]
+    B["Descriptor 1: standard output"] --> F
+    C["Descriptor 2: standard error"] --> F
+    F --> I["Device inode: major number 1"]
+    I --> D["devsw[1]: console driver functions"]
+```
+
+A file descriptor indexes the process's `ofile` array. A major device number selects a driver in `devsw`. Here, descriptor `2` and major number `1` have different jobs.
+
+Next, `/init` forks a child and replaces the child's program with the shell:
+
+```C
+// user/init.c
+printf("init: starting sh\n");
+pid = fork();
+// ... error handling ...
+if(pid == 0){
+  exec("sh", argv);
+  // Reached only if exec fails.
+  printf("init: exec sh failed\n");
+  exit(1);
+}
+```
+
+`fork()` copies the descriptor references into the child. `exec()` loads the shell into that same child process and preserves its open descriptors. The shell therefore inherits the three console descriptors. The parent `/init` waits and starts another shell if this one exits.
+
+### FOUR: Ask to Print Two Bytes
+
+The shell's `main()` ensures descriptors `0`, `1`, and `2` are open, then starts its command loop:
+
+```C
+// user/sh.c: main()
+while(getcmd(buf, sizeof(buf)) >= 0){
+  // Parse and run the command, then wait as needed.
+}
+```
+
+Before reading a command, `getcmd()` prints the prompt:
+
+```C
+// user/sh.c
+int
+getcmd(char *buf, int nbuf)
+{
+  write(2, "$ ", 2);
+  memset(buf, 0, nbuf);
+  gets(buf, nbuf);
+  if(buf[0] == 0) // EOF
+    return -1;
+  return 0;
+}
+```
+
+In `write(2, "$ ", 2)`, the first `2` selects standard error, `"$ "` supplies the bytes, and the final `2` is their count. The terminating null byte is not sent. Standard error points to the console in this setup, so the prompt reaches the terminal.
+
+### FIVE: Enter the Kernel Through a System Call
+
+The C call places the descriptor, buffer address, and byte count in argument registers `a0`, `a1`, and `a2`. The `write` stub, generated by `user/usys.pl`, supplies the system call number in `a7`:
+
+```asm
+write:
+  li a7, SYS_write
+  ecall
+  ret
+```
+
+`ecall` traps into supervisor mode at `uservec` in `kernel/trampoline.S`. This assembly code saves user registers in the trapframe, selects the process's kernel stack, switches to the kernel page table, and calls `usertrap()`.
+
+`usertrap()` recognizes an environment call from user mode (`scause == 8`), advances the saved PC past `ecall`, enables interrupts when its saved state is ready, and calls `syscall()`.
+
+The dispatcher selects `sys_write` and saves its result for the user program:
+
+```C
+// kernel/syscall.c: syscall(), after validating num
+num = p->trapframe->a7;
+// ...
+p->trapframe->a0 = syscalls[num]();
+```
+
+`sys_write()` retrieves the arguments from the saved registers. It resolves descriptor `2` to its `struct file` and passes the request to the file layer:
+
+```C
+// kernel/sysfile.c: sys_write()
+argaddr(1, &p);
+argint(2, &n);
+if(argfd(0, 0, &f) < 0)
+  return -1;
+return filewrite(f, p, n);
+```
+
+The buffer address is still a user virtual address. Passing it to the kernel does not automatically copy or translate its contents.
+
+### SIX: Select the Console Driver and Copy the Bytes
+
+`filewrite()` checks write access and sees that this open file has type `FD_DEVICE`. It validates the major number and write function, then dispatches through `devsw`:
+
+```C
+// kernel/file.c: filewrite(), device branch
+ret = devsw[f->major].write(1, addr, n);
+```
+
+For the console, this calls `consolewrite(1, addr, 2)`. The first argument means that the source buffer belongs to user space; it is not a file descriptor.
+
+`consolewrite()` copies the bytes into a small kernel buffer before calling the UART driver:
+
+```C
+// kernel/console.c: consolewrite()
+char buf[32];
+int i = 0;
+
+while(i < n){
+  int nn = sizeof(buf);
+  if(nn > n - i)
+    nn = n - i;
+  if(either_copyin(buf, user_src, src+i, nn) == -1)
+    break;
+  uartwrite(buf, nn);
+  i += nn;
+}
+```
+
+For this prompt, `nn` is `2`. `either_copyin()` calls `copyin()` to translate and check the source through the process's page table. The kernel buffer then contains the dollar character and space, ready for the driver to send.
+
+### SEVEN: Send the Bytes Through the UART
+
+The UART is an emulated serial device. Its Transmit Holding Register (`THR`) accepts a byte for output. These macros in `kernel/uart.c` access its memory-mapped registers:
+
+```C
+#define Reg(reg) ((volatile unsigned char *)(UART0 + (reg)))
+#define WriteReg(reg, v) (*(Reg(reg)) = (v))
+#define THR 0
+```
+
+`UART0` is `0x10000000`. A write to `UART0 + THR` reaches the emulated hardware rather than ordinary RAM. `volatile` tells the compiler that these accesses must occur as written; it does not replace locks or hardware memory-ordering rules.
+
+`uartwrite()` sends each byte, sleeping when a previous transmission is still busy:
+
+```C
+// kernel/uart.c: uartwrite()
+acquire(&tx_lock);
+
+int i = 0;
+while(i < n){
+  while(tx_busy != 0){
+    sleep(&tx_chan, &tx_lock);
+  }
+
+  WriteReg(THR, buf[i]);
+  i += 1;
+  tx_busy = 1;
+}
+
+release(&tx_lock);
+```
+
+Assuming the UART starts idle, it first accepts `'$'`. Before sending the space, the writer waits until `tx_busy` is cleared. If the UART was already busy from earlier output, it waits before the dollar character too.
+
+`sleep()` releases `tx_lock` while the process waits and reacquires it before returning. The waiting process gives up the CPU so the scheduler can run other work.
+
+### EIGHT: Resume the Writer Through an Interrupt
+
+When the UART can accept more output, it raises a transmit interrupt. The PLIC notifies an eligible CPU. If that CPU was in kernel mode, the trap enters through `kernelvec` and `kerneltrap()`; if it was in user mode, it enters through `uservec` and `usertrap()`. Both paths use `devintr()` to identify external device interrupts.
+
+```mermaid
+sequenceDiagram
+    participant W as Shell's kernel writer
+    participant U as UART
+    participant P as PLIC
+    participant H as CPU interrupt handler
+    W->>U: Write dollar byte to THR
+    W->>W: Set tx_busy and sleep before next byte
+    U->>P: Request transmit interrupt
+    P->>H: Notify eligible CPU
+    H->>P: plic_claim()
+    P-->>H: UART0_IRQ
+    H->>H: uartintr() clears tx_busy and wakes writer
+    H->>P: plic_complete(UART0_IRQ)
+    Note over W,H: Scheduler later resumes the writer
+    W->>U: Write space byte to THR
+```
+
+The diagram shows the case where the writer sleeps before the interrupt is handled. If another CPU handles it sooner, the writer may find `tx_busy` already clear and continue without sleeping.
+
+`devintr()` claims the interrupt and calls the UART handler:
+
+```C
+// kernel/trap.c: devintr(), external-interrupt branch
+int irq = plic_claim();
+
+if(irq == UART0_IRQ){
+  uartintr();
+}
+// ... other device cases ...
+if(irq)
+  plic_complete(irq);
+```
+
+The output part of `uartintr()` acknowledges the UART interrupt, checks whether its output register is ready, and wakes waiting writers:
+
+```C
+// kernel/uart.c: uartintr(), output portion
+ReadReg(ISR);
+
+acquire(&tx_lock);
+if(ReadReg(LSR) & LSR_TX_IDLE){
+  tx_busy = 0;
+  wakeup(&tx_chan);
+}
+release(&tx_lock);
+```
+
+`wakeup()` makes a sleeping writer runnable; it does not immediately switch to it. Once scheduled, the writer checks `tx_busy` again and sends the next byte. The UART notification and PLIC completion are separate operations: the driver handles the device, while `plic_complete()` allows the PLIC gateway to forward another request for that source.
+
+### NINE: Display the Prompt and Return to the Shell
+
+QEMU emulates the UART and forwards its output to the host terminal in this lab's `-nographic` setup. The terminal displays `$`; the following space advances the cursor by one position. The visible result is a prompt with room to type after it. In this illustration, `|` marks the cursor; it is not a third output byte:
+
+```text
+$ |
+```
+
+After handing both bytes to the UART, `uartwrite()` returns. It does not wait for the last byte to finish transmitting. The return path is:
+
+```text
+uartwrite()
+  → consolewrite(): returns 2 on success
+  → filewrite()
+  → sys_write()
+  → syscall(): saves 2 in trapframe->a0
+  → usertrap(): prepares the return to user mode
+  → userret: restores user state and executes sret
+  → write stub: ret
+  → getcmd()
+```
+
+The remaining space byte may finish transmitting and raise its interrupt while the shell continues. The return value means that the write path accepted the bytes; it is not confirmation that the host terminal has already drawn them.
+
+Finally, `getcmd()` calls `gets()`, which reads from descriptor `0`. With no complete input line available, the shell sleeps in `consoleread()`. UART receive interrupts bring in typed characters; the console driver echoes them and wakes the reader when a line is ready. After the shell handles the command, its loop calls `getcmd()` again and prints the next prompt.
+
+The shell chooses the two prompt characters. The file layer routes the request, the console driver copies the bytes, the UART driver coordinates transmission with interrupts, and QEMU carries the output to the terminal.
 
 # Reference
 
@@ -3331,7 +3699,7 @@ In the base RV32I ISA, there are four core instruction formats (R/I/S/U):
 
 All are a fixed 32 bits in length. The base ISA has `IALIGN=32`, meaning that instructions must be aligned on a four-byte boundary in memory.
 
-The RISC-V ISA keeps the source (`rs1` and `rs2`) and destination (`rd`) registers at the same position in all formats to simplify decoding.
+Register fields, when present, occupy consistent positions across the base formats to simplify decoding. With the compressed C extension, 16-bit and 32-bit instructions can be mixed and instruction alignment becomes two bytes (`IALIGN=16`).
 
 ## RISC-V Assembly
 
@@ -3393,7 +3761,7 @@ This is to add immediate value `0x1` to `a1`, and stores the result in `a1`.
 
 ### `lui`: Load Upper Immediate
 
-RISC-V instructions are all fixed at 32 bits in length. This creates a problem: how do you load a full 32-bit constant (like a memory address) into a register when the instruction itself is only 32 bits long? There isn't enough space to encode both the operation (e.g., "load this value") and the entire 32-bit value.
+Base RISC-V instructions such as `lui` and `addi` are 32 bits long. The compressed C extension also provides 16-bit encodings, as visible in the disassembly below. For a 32-bit instruction, this creates a problem: how do you load a full 32-bit constant (like a memory address) into a register when the instruction itself is only 32 bits long? There isn't enough space to encode both the operation (e.g., "load this value") and the entire 32-bit value.
 
 To solve this, RISC-V uses a two-step process involving two key instructions: `lui` (load upper immediate) and `addi` (add immediate).
 

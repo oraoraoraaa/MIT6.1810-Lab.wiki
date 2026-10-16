@@ -3112,9 +3112,9 @@ err:
 
 Note that:
 
-1. **Only writable pages get COW-marked.** Read-only pages (e.g. text segment) are already safe to share — no fault will occur because neither process can write them.
+1. **Only writable pages get COW-marked.** Read-only pages (e.g. text segment) are safe to share without `PTE_COW`. An attempted user write still causes a protection fault and must not be turned into a writable mapping. These shared pages also need reference counting.
 2. **`sfence_vma()`** is called after modifying the parent's PTE to flush stale TLB entries. Without this, the parent CPU might still use a cached writable mapping and bypass the COW mechanism.
-3. **The error handling uses `do_free=0`** when unmapping the child, because the physical pages belong to the parent — we must not free them.
+3. **Correction: fork-failure cleanup must release every successfully installed child mapping's reference**, including shared read-only text pages. With reference-counted `kfree()`, `uvmunmap(new, 0, i / PGSIZE, 1)` releases these references while retaining pages still referenced by the parent. The historical `do_free=0` example above, together with the Step 8 code below, leaks references for shared pages without `PTE_COW`.
 
 #### Step 5: Handle the COW Page Fault in `vmfault()`
 
@@ -3283,7 +3283,7 @@ copyout (pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
 #### Step 8: Decrement REFCOUNT for COW Pages in `uvmunmap()`
 
-When a page table entry is removed without freeing the underlying physical page (`do_free=0`), we still need to decrement the reference count for COW pages — otherwise the reference count would leak and the page would never be freed.
+**Correction: the historical snippet below is not a general reference-counting rule.** `do_free=0` normally removes a mapping without releasing ownership of its physical page, as when replacing a mapping while retaining the same page. When a mapping's ownership is being released (for example, during exit or failed-fork cleanup), use reference-counted `kfree()` for every owned page. Whether a page has `PTE_COW` does not determine whether it is shared.
 
 ```c
 // kernel/vm.c
@@ -3319,6 +3319,6 @@ uvmunmap (pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
 }
 ```
 
-Note that `uvmunmap()` only decrements the `REFCOUNT` of pages that have `PTE_COW` set.
+In the historical snippet, the `do_free=0` path decrements only pages with `PTE_COW`. That misses shared read-only pages during failed-fork cleanup. A direct decrement also bypasses `kfree()`'s handling when the count reaches zero.
 
-If a PTE is without `PTE_COW` (normal page), its `REFCOUNT` should be fixed at 1 and it's set at `kalloc()`. When this non-cow page is passed to `uvmunmap()` with `do_free == 1`, `kfree()` would decrement the reference number and free the page because its reference number is 0 now. If passed with `do_free == 0` would leave the page untouched because its reference number still 1 as expected.
+A page without `PTE_COW` can have a reference count greater than 1: `uvmcopy()` above shares read-only text pages and increments their counts. `kalloc()` initializes a newly allocated page's count to 1, but sharing can increase it. `PTE_COW` means a mapping needs copy-on-write handling; it is not a shared-page flag. Keep the examples above as a record of the implementation, but apply these corrections before reusing them.

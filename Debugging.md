@@ -22,7 +22,7 @@ This wiki page keeps a record of some useful debugging tricks and skills.
 >
 > ![supermarket](https://github.com/user-attachments/assets/71057134-e0f2-40a3-b7e1-ba3d40b2b588)
 
-- `breakpoint <location> [if] [condition]` or `b <location> [if] [condition]`: Set a breakpoint at the location with optional condition. The location could be either address, function name, or line in a file (`b file.c:45 if variable==5` will set a breakpoint at source file `file.c` line 45 and stop if `variable` equals to `5`).
+- `break <location> [if condition]` or `b <location> [if condition]`: Set a breakpoint at the location with optional condition. The location could be either address, function name, or line in a file (`b file.c:45 if variable==5` will set a breakpoint at source file `file.c` line 45 and stop if `variable` equals to `5`).
 - `add-symbol-file <file_path>`: Add all symbol (variables, functions, ...) in the file and it can be used in `gdb`. See [Add a Breakpoint at User File](#add-a-breakpoint-at-user-file) for more information.
 - `backtrace` or `bt`: Show call stack
   - `frame <frame_number>`: Select a stack frame in the `backtrace` list
@@ -38,7 +38,7 @@ This wiki page keeps a record of some useful debugging tricks and skills.
 
 > **NFS Formatting**
 >
-> The output of both `p` and `x` can be formatted using the `NFS` options.
+> `x/NFS address` specifies a repeat count, display format, and unit size (the GDB manual calls these `nfu`). `print` uses `p/F expression` for the display format; it does not accept the repeat count and unit size in the same way. For example, `x/4xw address` examines four 32-bit words in hexadecimal, while `p/x value` prints one expression in hexadecimal.
 >
 > N : The number of units to display. If omitted, GDB defaults to 1.
 >
@@ -129,7 +129,7 @@ source ~/.zshrc
 > - RISC-V memory layout and addressing
 > - ELF files compiled for RISC-V target
 >
-> Running `gdb` command is also fine to debug xv6 because it will automatically determine its type when connected to the remote window (the windows that runs `make qemu-gdb`).
+> A debugger invoked as `gdb` can also debug xv6 if that build supports the RISC-V target (for example, a suitable multiarch build). Connecting to QEMU does not add architecture support to a host-only GDB build.
 
 ### Connect to `qemu`
 
@@ -192,7 +192,7 @@ This will load the kernel's symbol table, allowing you to set breakpoints using 
 
 ## Add a Breakpoint at User File
 
-`gdb` will only load kernel symbols when you use `file kernel/kernel`. The kernel space and user space are isolated in xv6, user files are not loaded and running at startup. So it's not possible to directly set a breakpoint by giving a function name until the program is actually loaded into memory.
+`file kernel/kernel` loads kernel symbols, so GDB initially cannot resolve user-program function names. Load the user executable's symbols with `add-symbol-file` to resolve those names; symbol loading does not require the program to be running. Actually inserting and hitting a breakpoint also requires the corresponding user virtual address to be accessible in the appropriate process context. Different xv6 user programs reuse virtual addresses, so take care to stop in the intended process.
 
 To debug a user program, you need to add its symbol file to GDB:
 
@@ -215,6 +215,8 @@ The above example shows setting a breakpoint in the user program `user/attack.c`
 > - Memory addresses and assembly instructions
 > - Data types and structures
 >   When you compile with the `-g` flag (which xv6 does), this debugging information is embedded in the executable file.
+
+For the command syntax above, see the official GDB manual: [breakpoints](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Set-Breaks.html) and [examining memory](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Memory.html).
 
 # qemu
 
